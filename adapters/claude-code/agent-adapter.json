@@ -1,0 +1,1 @@
+{"entry":{"args":["src/main.mjs"],"command":"node"},"id":"claude-code","kind":"agent","name":"Claude Code (PC)","protocol":"aurqis2-adapter/1","usesDecision":true,"pluginToggle":true,"version":"1.0.0"}

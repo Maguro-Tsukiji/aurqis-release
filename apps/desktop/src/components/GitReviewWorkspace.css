@@ -1,0 +1,23 @@
+.git-review { min-width: 0; overflow: auto; flex: 1; color: var(--text); padding: 8px; }
+.git-review p { overflow-wrap: anywhere; font-size: 12px; }
+.review-tools, .review-commit, .review-file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.review-tools, .review-commit { border-bottom: 1px solid var(--line); padding: 5px 0 8px; font-size: 12px; }
+.review-tools button, .review-file-head button, .review-more, .review-commit button { background: var(--panel2); border-radius: 4px; padding: 3px 6px; }
+.review-tools input[type=search], .review-commit input:not([type]) { min-width: 9ch; flex: 1; }
+.review-tools select { max-width: 100%; }
+.review-group h4 { margin: 10px 0 5px; font-size: 12px; overflow-wrap: anywhere; }
+.review-file { border-top: 1px solid var(--line); min-width: 0; }
+.review-file-head { padding: 3px 0; font-size: 12px; }
+.review-file-toggle { text-align: start; flex: 1; min-width: 7ch; overflow-wrap: anywhere; }
+.git-review .diff { max-height: 65vh; min-height: 0; overflow: auto; padding: 4px; margin: 2px 0; }
+.diff.diff-split { display: block; white-space: pre; }
+.diff-split .diff-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+.diff-split .diff-pair > .dl { white-space: pre-wrap; overflow-wrap: anywhere; border-right: 1px solid var(--line); }
+.diff-split .diff-wide-row { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-review-line[aria-pressed=true] { background: color-mix(in srgb,var(--accent) 24%,transparent); }
+.review-more { font-size: 12px; margin-block: 3px; color: var(--accent); }
+.review-held { font-size: 12px; padding: 4px 10px; }
+.review-held summary { cursor: pointer; color: var(--accent); }
+.review-held li { display: flex; justify-content: space-between; gap: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.review-snippet { display: contents; }

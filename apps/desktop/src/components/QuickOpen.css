@@ -1,0 +1,52 @@
+.quick-open {
+  position: fixed;
+  inset: min(16vh, 96px) 0 auto;
+  width: min(540px, calc(100vw - 28px));
+  max-height: calc(100dvh - min(16vh, 96px) - 16px);
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 48px #0005;
+}
+.quick-open[open] { display: flex; flex-direction: column; }
+.quick-open::backdrop { background: rgb(0 0 0 / 48%); }
+.quick-open-header, .quick-open-footer { display: flex; align-items: center; padding: 12px 16px; }
+.quick-open-header { justify-content: space-between; }
+.quick-open-header h2 { margin: 0; font-size: 1rem; }
+.quick-open-header button, .quick-open-footer kbd {
+  padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--panel2); color: var(--dim); font: inherit; font-size: .78rem;
+}
+.quick-open-header button { min-width: 32px; min-height: 26px; padding: 3px 7px; }
+.quick-open .quick-open-input {
+  flex: none; width: calc(100% - 32px); margin: 0 16px 10px; padding: 9px 11px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+}
+.quick-open .quick-open-input:focus, .quick-open-header button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.quick-open-results {
+  margin: 0; padding: 2px 8px; list-style: none; overflow-y: auto;
+  max-height: min(48vh, 390px); overscroll-behavior: contain;
+}
+.quick-open-results li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 10px; border: 1px solid transparent; border-radius: 7px; cursor: pointer;
+}
+.quick-open-results li:hover { background: var(--panel2); }
+.quick-open-results li[aria-selected="true"] {
+  border-color: var(--accent); background: color-mix(in srgb, var(--accent) 17%, var(--panel));
+}
+.quick-open-item { display: grid; min-width: 0; gap: 2px; }
+.quick-open-name, .quick-open-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-open-detail, .quick-open-category, .quick-open-footer { color: var(--dim); font-size: .8rem; }
+.quick-open-category { flex: none; }
+.quick-open-empty { padding: 18px; color: var(--dim); text-align: center; }
+.quick-open-footer { gap: 16px; border-top: 1px solid var(--line); padding-block: 8px; }
+@media (forced-colors: active) {
+  .quick-open-results li[aria-selected="true"] { border-color: Highlight; outline: 1px solid Highlight; }
+}

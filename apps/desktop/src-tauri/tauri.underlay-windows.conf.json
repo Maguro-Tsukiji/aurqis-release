@@ -1,0 +1,4 @@
+{
+  "build": { "features": ["windows-underlay"] },
+  "bundle": { "resources": { "target/underlay-windows-1.0.0/bundle/": "" } }
+}

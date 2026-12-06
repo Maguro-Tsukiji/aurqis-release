@@ -1,0 +1,17 @@
+{
+  "name": "aurqis2",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "homepage": "https://aurqis.dev/",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "typecheck": "pnpm -r --if-present run typecheck",
+    "test": "node --test apps/desktop/test/*.test.mjs",
+    "build": "pnpm -r --if-present run build",
+    "tauri": "node apps/desktop/scripts/tauri-cli.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,26 @@
+node_modules/
+dist/
+target/
+.wrangler/
+.pnpm-store/
+**/src-tauri/gen/
+.env
+.env.*
+!.env.example
+!**/.env.example
+.dev.vars
+.dev.vars.*
+*.tsbuildinfo
+/spike/
+__pycache__/
+.DS_Store
+build-mac.log
+BOARD-MEMORY.md
+conformance-out/
+.aurqis2/
+adapters/codex/.runtime/
+/docs/internal/
+
+# Supplied by the internal native module build.
+/apps/desktop/vendor/aurqis-underlay-macos-arm64-1.0.0.zip
+/apps/desktop/vendor/aurqis-underlay-windows-x64-1.0.0.zip

@@ -1,0 +1,41 @@
+{
+  "productName": "AURQIS",
+  "version": "0.1.0",
+  "identifier": "app.aurqis.aurqis2",
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AURQIS",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "decorations": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Maguro-Tsukiji/aurqis-release/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM2RTI1MjIxODFFNDM4NUIKUldSYk9PU0JJVkxpTm5PN3JYS1g1Z0RTS1JpZHFGNW10VVVVUzRRQmFpMzZrZ0twZUkrMVRkYXoK"
+    }
+  }
+}

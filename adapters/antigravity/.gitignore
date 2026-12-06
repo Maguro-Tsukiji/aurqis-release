@@ -1,0 +1,3 @@
+# Scratch state created by test/conformance.py runs (evidence lives in RESULTS.md)
+.runtime/
+__pycache__/

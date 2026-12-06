@@ -1,0 +1,13 @@
+{
+  "name": "@aurqis2/relay",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

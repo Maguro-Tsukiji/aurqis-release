@@ -1,0 +1,26 @@
+# Separate notification-only variant. Do not use the old relay config.
+name = "aurqis2-dot-notifications"
+# account_id = "<your-cloudflare-account-id>"
+main = "src/notification-only.ts"
+compatibility_date = "2026-11-17"
+workers_dev = true
+preview_urls = false
+
+[vars]
+DOT_SOURCE_DEVICE_ID = "<your-device-uuid>"
+DOT_OAUTH_ISSUER = "https://your-dot-notifications.workers.dev"
+DOT_OAUTH_CLIENT_ID = "aurqis2-dot-chatgpt"
+# Set only after observing the real callback host during subscription setup.
+DOT_CALLBACK_HOSTS = "connectors.api.openai.com"
+
+[[durable_objects.bindings]]
+name = "DOT_NOTIFICATIONS"
+class_name = "DotNotificationSubscriptions"
+
+[[migrations]]
+tag = "v1-notifications"
+new_sqlite_classes = ["DotNotificationSubscriptions"]
+
+# Before authorized deployment, set DOT_SOURCE_DEVICE_ID and DOT_CALLBACK_HOSTS.
+# Supply distinct DOT_HOST_TOKEN / DOT_MCP_TOKEN via approved secret provisioning.
+# No D1, request storage, polling Cron, or public local-computer endpoint is used.

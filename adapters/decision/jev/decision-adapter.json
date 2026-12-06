@@ -1,0 +1,1 @@
+{"credentials":[{"key":"apiKey","label":"TypeSafe APIキー","secret":true}],"id":"jev","kind":"decision","name":"Jev (TypeSafe AI)","protocol":"system-one","transport":{"auth":"bearer","model":"jev-latest","type":"http","url":"https://api.typesafe.ai/v1/systemone"},"version":"1.0.0"}

@@ -1,0 +1,1 @@
+{"entry": {"args": ["main.py"], "command": "python"}, "id": "gemini-api", "kind": "agent", "name": "Gemini API", "protocol": "aurqis2-adapter/1", "version": "1.0.0", "credentials": [{"key": "GEMINI_API_KEY", "label": "Gemini APIキー", "secret": true}], "usesDecision": true}

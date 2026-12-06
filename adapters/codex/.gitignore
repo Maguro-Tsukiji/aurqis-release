@@ -1,0 +1,3 @@
+# Scratch fixtures/sandboxes created by test/conformance.py and tools/inspect_native.py (evidence lives in conformance-out/)
+.runtime/
+__pycache__/

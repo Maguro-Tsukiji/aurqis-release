@@ -1,0 +1,36 @@
+.pf-pane { min-width: 0; min-height: 0; flex: 1; overflow: auto; padding: 12px; color: var(--text); }
+.pf-toolbar, .pf-view-head, .pf-comment > div { display: flex; align-items: center; gap: 6px; }
+.pf-toolbar input, .pf-comment textarea { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; min-width: 0; font: inherit; }
+.pf-toolbar input { flex: 1; }
+.pf-root, .pf-note, .pf-overview p { color: var(--dim); font-size: 12px; }
+.pf-root { margin: 10px 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.pf-tree { margin: 0; padding: 0; list-style: none; }
+.pf-tree .pf-tree { margin-left: 9px; padding-left: 8px; border-left: 1px solid var(--line); }
+.pf-file, .pf-directory, .pf-overview-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 5px 4px; border: 0; background: none; color: inherit; border-radius: 4px; font: inherit; text-align: left; cursor: pointer; }
+.pf-file > span:last-child, .pf-overview-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-file:hover, .pf-directory:hover, .pf-overview-row:hover, .pf-annotate:hover { background: var(--panel2); }
+.pf-file-icon, .pf-directory > span { color: var(--dim); flex: 0 0 14px; text-align: center; }
+.pf-viewer { display: flex; flex-direction: column; }
+.pf-view-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); flex: none; }
+.pf-view-head > span { min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: 12px; }
+.pf-code { overflow: auto; min-height: 0; margin-top: 10px; font: 12px/1.6 ui-monospace, monospace; tab-size: 4; }
+.pf-image { object-fit: contain; max-width: 100%; align-self: center; height: auto; min-height: 0; margin: 10px 0; }
+.pf-pdf { flex: 1; border: none; width: 100%; min-height: 260px; }
+.pf-document { overflow-wrap: anywhere; }
+.pf-block { position: relative; padding-right: 28px; }
+.pf-block .md { overflow: auto; }
+.pf-annotate { position: absolute; top: 2px; right: 0; width: 24px; border: 0; border-radius: 4px; background: transparent; color: var(--dim); cursor: pointer; }
+.pf-comment { margin: 4px 0 8px; }
+.pf-comment label, .pf-comment textarea { display: block; width: 100%; }
+.pf-comment > div { justify-content: flex-end; margin-top: 4px; }
+.pf-overview { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pf-overview h3 { margin: 12px 0 4px; font-size: 13px; }
+.pf-overview p { margin: 3px 0 8px; }
+.pf-overview-row { font-size: 12px; }
+.pf-overview-row > span { flex: 1; }
+.pf-add { color: var(--ok, #278656); }
+.pf-del { color: var(--danger, #c24442); }
+
+.pf-block + .pf-block { margin-top: 0.6em; }
+
+.pf-tab:not([hidden]) { display: flex; flex: 1; min-height: 0; min-width: 0; }

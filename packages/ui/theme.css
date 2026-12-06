@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light dark;
+  --background: #f8f8ff;
+  --foreground: #242044;
+  --surface: #ffffff;
+  --accent: #5144b5;
+  --accent-secondary: #7441aa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #151324;
+    --foreground: #eeecff;
+    --surface: #211e35;
+    --accent: #b1a7ff;
+    --accent-secondary: #d4a8ff;
+  }
+}

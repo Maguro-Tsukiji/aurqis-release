@@ -1,0 +1,1 @@
+{"credentials":[{"key":"AURQIS_MUSE_API_PORT","label":"HTTP API ポート（既定 18422）","secret":false}],"entry":{"args":["main.py"],"command":"python"},"id":"muse","kind":"agent","name":"muse","protocol":"aurqis2-adapter/1","requiresHostFeature":"muse-bridge","version":"1.0.0"}

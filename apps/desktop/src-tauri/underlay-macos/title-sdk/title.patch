@@ -1,0 +1,76 @@
+--- a/macos/cef/Frame.h
++++ b/macos/cef/Frame.h
+@@ -9,7 +9,7 @@
+ }
+ 
+ // Each message transfers a send right to a new, immutable IOSurface.
+-enum { UnderlayFrameId = 0x415551, UnderlayCursorId, UnderlayReadyId };
++enum { UnderlayFrameId = 0x415551, UnderlayCursorId, UnderlayReadyId, UnderlayTitleId };
+ typedef struct {
+     mach_msg_header_t header;
+     mach_msg_body_t body;
+@@ -20,3 +20,14 @@
+     mach_msg_header_t header;
+     char css[24];
+ } UnderlayCursor;
++
++// Keep frame receives small; the committed URL is carried out-of-line.
++enum { UnderlayPageURLLimit = 64 * 1024 };
++typedef struct {
++    mach_msg_header_t header;
++    mach_msg_body_t body;
++    mach_msg_ool_descriptor_t address;
++    uint64_t navigation;
++    uint16_t titleLength;
++    uint16_t title[512];
++} UnderlayTitle;
+--- a/macos/cef/CEFPane.m
++++ b/macos/cef/CEFPane.m
+@@ -101,6 +101,7 @@
+         union {
+             UnderlayFrame frame;
+             UnderlayCursor cursor;
++            UnderlayTitle page;
+         };
+         mach_msg_max_trailer_t trailer;
+     } packet;
+@@ -133,6 +134,17 @@
+                 [self notify:@"cef-cursor" session:_session fields:@{@"cursor": cursor}];
+                 if (self.cursorChanged) self.cursorChanged(_session, cursor);
+             }
++        } else if (frame->header.msgh_id == UnderlayTitleId && frame->header.msgh_size == sizeof(UnderlayTitle) &&
++                   (frame->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) && _task &&
++                   packet.page.body.msgh_descriptor_count == 1 && packet.page.address.type == MACH_MSG_OOL_DESCRIPTOR &&
++                   packet.page.address.size <= UnderlayPageURLLimit &&
++                   packet.page.titleLength <= sizeof(packet.page.title) / sizeof(packet.page.title[0])) {
++            NSString *title = [NSString stringWithCharacters:packet.page.title length:packet.page.titleLength];
++            NSString *url = packet.page.address.size
++                ? [[NSString alloc] initWithBytes:packet.page.address.address length:packet.page.address.size
++                                         encoding:NSUTF8StringEncoding] : nil;
++            [self notify:@"pane.title" session:_session fields:@{@"title": title, @"url": url ?: NSNull.null,
++                                                                  @"navigation": @(packet.page.navigation)}];
+         } else if (frame->header.msgh_id == UnderlayReadyId &&
+                    frame->header.msgh_size == sizeof(mach_msg_header_t) && !_ready && _task) {
+             _ready = YES;
+--- a/macos/cef/sidecar.mm
++++ b/macos/cef/sidecar.mm
+@@ -156,7 +156,10 @@
+     return 1;
+ }
+ 
++#include "PageTitle.h"
++
+ static void initHandlers() {
++    installPageTitleCallbacks();
+     render.api.get_view_rect = [](cef_render_handler_t *, cef_browser_t *b, cef_rect_t *r) {
+         releaseBrowser(b);
+         *r = {0, 0, width, height};
+@@ -205,6 +208,8 @@
+         cef_frame_t *frame = browser->get_main_frame(browser);
+         if (frame) {
+             cef_string_t url{};
++            pendingAddress = m[@"url"];
++            pageNavigation = m[@"navigation"] ? [m[@"navigation"] unsignedLongLongValue] : pageNavigation + 1;
+             setString(m[@"url"], &url);
+             frame->load_url(frame, &url);
+             cef_string_clear(&url);

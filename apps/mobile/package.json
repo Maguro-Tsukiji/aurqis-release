@@ -1,0 +1,26 @@
+{
+  "name": "@aurqis2/mobile",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
+    "build": "tsc -p tsconfig.json && vite build"
+  },
+  "dependencies": {
+    "@aurqis2/ui": "workspace:*",
+    "dompurify": "3.4.18",
+    "jsqr": "^1.4.0",
+    "marked": "18.2.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "vite": "^7.0.0"
+  }
+}

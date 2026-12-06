@@ -1,0 +1,7 @@
+name = "aurqis2-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-17"
+
+# Stable wake retries stop after claim or expiry.
+[triggers]
+crons = ["*/1 * * * *"]

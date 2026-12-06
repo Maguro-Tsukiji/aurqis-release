@@ -1,0 +1,19 @@
+# For self-hosting on your own Cloudflare account, deploy with `--env preview`
+# (workers.dev) or replace `routes` under `[env.production]` with your own domain.
+name = "aurqis2-mobile-preview"
+compatibility_date = "2026-11-17"
+workers_dev = true
+
+[assets]
+directory = "./dist"
+
+[env.preview]
+name = "aurqis2-mobile-preview"
+workers_dev = true
+
+[env.production]
+name = "aurqis2-mobile"
+workers_dev = false
+routes = [
+  { pattern = "remote.aurqis.dev", custom_domain = true }
+]

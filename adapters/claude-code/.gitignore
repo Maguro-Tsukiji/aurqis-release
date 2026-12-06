@@ -1,0 +1,6 @@
+# Scratch fixtures/sandboxes created by test/conformance.mjs (evidence lives in conformance-out/)
+.runtime/
+
+# Evidence from run8/run9 contains absolute home paths; conclusions are proven by run10
+conformance-out/run8/
+conformance-out/run9/

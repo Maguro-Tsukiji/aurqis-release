@@ -1,0 +1,12 @@
+{
+  "build": { "features": ["mac-underlay"] },
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "files": {
+        "Helpers/Sidecar.app": "target/underlay-1.0.0-title-46152f361bde/aurqis-underlay-macos-arm64/runtime/Sidecar.app",
+        "Resources/licenses/cef": "target/underlay-1.0.0-title-46152f361bde/aurqis-underlay-macos-arm64/licenses/cef"
+      }
+    }
+  }
+}
