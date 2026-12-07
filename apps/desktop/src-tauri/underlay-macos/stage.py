@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -35,7 +36,16 @@ if (src_tauri / files["Helpers/Sidecar.app"] != dest / "runtime/Sidecar.app" or
     src_tauri / files["Resources/licenses/cef"] != dest / "licenses/cef"):
     raise SystemExit(f"Update the macOS bundler paths to match {cache.name}")
 cache.mkdir(parents=True, exist_ok=True)
-if not dest.exists():
+required_paths = (
+    "manifest.json",
+    "include/CEFPane.h",
+    "lib/libCEFPane.a",
+    "runtime/Sidecar.app/Contents/MacOS/Sidecar",
+    "licenses/cef",
+)
+if not all((dest / rel).exists() for rel in required_paths):
+    if dest.exists():
+        shutil.rmtree(dest)
     with tempfile.TemporaryDirectory(dir=cache) as staging:
         subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, staging], check=True)
         sdk = Path(staging) / name
@@ -53,6 +63,6 @@ if not dest.exists():
         try:
             sdk.rename(dest)
         except OSError:
-            if not dest.is_dir():
+            if not all((dest / rel).exists() for rel in required_paths):
                 raise
 print(dest)

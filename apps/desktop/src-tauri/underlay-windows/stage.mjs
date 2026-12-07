@@ -11,7 +11,24 @@ const digest = createHash("sha256").update(readFileSync(archive)).update(readFil
 const target = resolve("target/underlay-windows-1.0.0");
 mkdirSync(target, { recursive: true });
 const sdk = join(target, digest);
-if (!existsSync(sdk)) {
+const REQUIRED_SDK_FILES = [
+  "manifest.json",
+  "include/CompositionHost.h",
+  "lib/aurqis-underlay.lib",
+  "lib/libcef.lib",
+  "lib/WebView2LoaderStatic.lib",
+  "runtime/libcef.dll",
+  "runtime/resources.pak",
+  "runtime/icudtl.dat",
+];
+function isSdkComplete(dir) {
+  if (!existsSync(dir)) return false;
+  if (!REQUIRED_SDK_FILES.every((file) => existsSync(join(dir, file)))) return false;
+  const localesDir = join(dir, "runtime/locales");
+  return existsSync(localesDir) && readdirSync(localesDir).some((name) => name.endsWith(".pak"));
+}
+if (!isSdkComplete(sdk)) {
+  rmSync(sdk, { recursive: true, force: true });
   const stage = mkdtempSync(join(target, ".extract-"));
   try {
     execFileSync(process.platform === "win32" ? "tar.exe" : "tar", ["-xf", archive, "-C", stage]);
@@ -19,12 +36,11 @@ if (!existsSync(sdk)) {
     if (m.version !== "1.0.0" || m.hostProtocol !== 1 || m.architecture !== "x64" || m.toolset !== "MSVC 2022 /MD") {
       throw new Error("Unexpected Windows underlay manifest");
     }
-    for (const file of ["include/CompositionHost.h", "lib/aurqis-underlay.lib", "lib/libcef.lib",
-      "lib/WebView2LoaderStatic.lib", "runtime/libcef.dll", "runtime/resources.pak", "runtime/icudtl.dat"]) {
+    for (const file of REQUIRED_SDK_FILES.slice(1)) {
       if (!existsSync(join(stage, file))) throw new Error("Missing " + file);
     }
     if (!readdirSync(join(stage, "runtime/locales")).some(name => name.endsWith(".pak"))) throw new Error("Missing CEF locales");
-    try { renameSync(stage, sdk); } catch (error) { if (!existsSync(sdk)) throw error; }
+    try { renameSync(stage, sdk); } catch (error) { if (!isSdkComplete(sdk)) throw error; }
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 // The standalone v1 SDK exports libcef but omits its C API headers. These
@@ -32,7 +48,9 @@ if (!existsSync(sdk)) {
 const cef = JSON.parse(readFileSync(join(sdk, "manifest.json"), "utf8")).cefVersion;
 if (cef !== "150.0.25+g326fdac+chromium-150.0.7871.290") throw new Error("Unexpected CEF ABI for page titles");
 const headers = join(sdk, "title-headers");
-if (!existsSync(headers)) {
+const headersComplete = existsSync(headers) && readdirSync(headers).length > 0;
+if (!headersComplete) {
+  rmSync(headers, { recursive: true, force: true });
   const stage = mkdtempSync(join(sdk, ".headers-"));
   try {
     execFileSync(process.platform === "win32" ? "tar.exe" : "tar", ["-xf", titleHeaders, "-C", stage]);
