@@ -139,7 +139,7 @@ export function ParticipantsEditor({ chat, ui, setUi, close }: {
       <h3>{t("スレッドの参加者")}</h3>
       <p className="dim small">{t("このスレッドの新着通知は、参加しているエージェントにだけ届きます。")}</p>
       {picked !== null && picked.length >= 2 && (
-        <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
+        <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
       )}
       {picked === null && <p className="dim">{t("読み込み中…")}</p>}
       {picked !== null && (
@@ -316,7 +316,7 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
               このスレッドに参加するエージェントを選んでください。新着通知は参加者にだけ届きます。
             </p>
             {ntPicked.length >= 2 && (
-              <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
+              <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
             )}
             <ParticipantChecklist adapters={ntAdapters} standalone={ntStandalone} picked={ntPicked}
               onToggle={(id) => setNtPicked((prev) => toggleParticipant(prev, id, ntStandalone))}

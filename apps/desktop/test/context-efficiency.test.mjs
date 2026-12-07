@@ -2,12 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   appendDecisionLog,
+  applyDecisionLogMutations,
   buildSessionRoleSignature,
   canUseDeltaDelivery,
   compressDigestBody,
   compressLongCodeFences,
   formatDecisionLogBlock,
+  formatThreadSummaryBlock,
   formatWorktreeReviewContext,
+  normalizeThreadSummary,
   recordDeliveryEfficiency,
   removeDecisionLogEntry,
   selectDeltaMessages,
@@ -178,4 +181,20 @@ test("recordDeliveryEfficiency and summarizeContextEfficiency track delta rates 
   assert.equal(sum.savedChars, 4000);
   assert.ok(Math.abs((sum.savedRate ?? 0) - 4000 / 4800) < 1e-9);
   assert.equal(sum.compactRoleOmissions, 1);
+});
+
+test("applyDecisionLogMutations and formatThreadSummaryBlock handle Observer updates, unpins, and pins safely", () => {
+  const initial = ["古い仮説A", "タイムアウト30秒", "古い仮説B", "残す決定"];
+  const mutated = applyDecisionLogMutations(initial, {
+    updates: [{ index: 1, text: "タイムアウト60秒へ変更" }],
+    unpins: [0, 2],
+    pins: ["認証は OAuth2 + PKCE を採用"],
+  });
+  assert.deepEqual(mutated, ["タイムアウト60秒へ変更", "残す決定", "認証は OAuth2 + PKCE を採用"]);
+
+  assert.equal(normalizeThreadSummary("  現在地:   認証実装中\n残タスク: テスト "), "現在地: 認証実装中 残タスク: テスト");
+  const block = formatThreadSummaryBlock("現在地: 認証実装中");
+  assert.match(block, /\[スレッド要約（司書メモリ）\]/);
+  assert.match(block, /現在地: 認証実装中/);
+  assert.equal(formatThreadSummaryBlock("   "), "");
 });

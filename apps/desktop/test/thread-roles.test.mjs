@@ -35,11 +35,12 @@ test("DECISION_GATE_ADAPTERS includes antigravity alongside fast local and API a
   assert.equal(DECISION_GATE_ADAPTERS.has("chatgpt-dot"), false);
 });
 
-test("THREAD_AGENT_ROLES defines exactly Conductor, Executor, and Reviewer", () => {
-  assert.deepEqual([...THREAD_AGENT_ROLES], ["Conductor", "Executor", "Reviewer"]);
+test("THREAD_AGENT_ROLES defines Conductor, Executor, Reviewer, and Observer", () => {
+  assert.deepEqual([...THREAD_AGENT_ROLES], ["Conductor", "Executor", "Reviewer", "Observer"]);
   assert.equal(parseThreadAgentRole("conductor"), "Conductor");
   assert.equal(parseThreadAgentRole(" Executor "), "Executor");
   assert.equal(parseThreadAgentRole("REVIEWER"), "Reviewer");
+  assert.equal(parseThreadAgentRole("observer"), "Observer");
   assert.equal(parseThreadAgentRole("unknown"), undefined);
   assert.equal(parseThreadAgentRole(""), undefined);
 });
@@ -73,10 +74,10 @@ test("multi-agent detection and role assignment checks", () => {
 test("prompts forbid development until all participant roles are decided", () => {
   const parts = ["claude-code", "codex"];
   const unsetGuide = buildMultiAgentRoleGuidance(parts, { "claude-code": "Conductor" }, nameOf, "[[user]]");
-  assert.match(unsetGuide, /Conductor \/ Executor \/ Reviewer/);
+  assert.match(unsetGuide, /Conductor \/ Executor \/ Reviewer \/ Observer/);
   assert.match(unsetGuide, /未決定: Codex（@codex）/);
   assert.match(unsetGuide, /着手しないでください/);
-  assert.match(unsetGuide, /\[\[role:@相手のID=Conductor\|Executor\|Reviewer\]\]/);
+  assert.match(unsetGuide, /\[\[role:@相手のID=Conductor\|Executor\|Reviewer\|Observer\]\]/);
 
   const unsetNotify = buildNotifyRoleSummary(parts, { "claude-code": "Conductor" }, nameOf, "[[user]]");
   assert.match(unsetNotify, /着手しないでください/);
@@ -445,4 +446,65 @@ test("Conductor [[reset:...]] directives resolve single and all targets and igno
     roles,
   });
   assert.deepEqual(execTry.resetTargets, []);
+});
+
+test("Observer memory curation directives (pin, mem-update, unpin, summary) and [[recall:...]] routing", () => {
+  const parts = ["claude-code", "codex", "antigravity", "librarian"];
+  const roles = {
+    "claude-code": "Conductor",
+    codex: "Executor",
+    antigravity: "Reviewer",
+    librarian: "Observer",
+  };
+  const extNameOf = (id) => (id === "librarian" ? "司書" : nameOf(id));
+
+  // Observer can silently emit structured memory directives with empty cleaned text.
+  const obsDir = parseWorkflowDirectives({
+    text: "[[pin:認証は OAuth2 + PKCE を採用]]\n[[mem-update:2=タイムアウトを 60 秒へ変更]]\n[[unpin:1]]\n[[summary:認証設計が確定し実装中]]",
+    senderAgentId: "librarian",
+    participants: parts,
+    roles,
+  });
+  assert.equal(obsDir.hasMemoryOps, true);
+  assert.equal(obsDir.cleanedText, "");
+  assert.deepEqual(obsDir.pinnedDecisions, ["認証は OAuth2 + PKCE を採用"]);
+  assert.deepEqual(obsDir.memoryUpdates, [{ index: 1, text: "タイムアウトを 60 秒へ変更" }]);
+  assert.deepEqual(obsDir.unpinnedIndices, [0]);
+  assert.equal(obsDir.threadSummary, "認証設計が確定し実装中");
+
+  // Executor cannot mutate memory directly.
+  const execMem = parseWorkflowDirectives({
+    text: "[[pin:勝手な記録]] [[unpin:1]] [[mem-update:1=改ざん]] [[summary:上書き]]",
+    senderAgentId: "codex",
+    participants: parts,
+    roles,
+  });
+  assert.equal(execMem.hasMemoryOps, false);
+  assert.deepEqual(execMem.pinnedDecisions, []);
+  assert.deepEqual(execMem.memoryUpdates, []);
+  assert.deepEqual(execMem.unpinnedIndices, []);
+  assert.equal(execMem.threadSummary, undefined);
+
+  // Any participant can issue [[recall:...]] to trigger mandatory gate-bypassed notification to Observer.
+  const recallDir = parseWorkflowDirectives({
+    text: "@[[user]] 過去の認証方針を確認します。[[recall:OAuth2 の過去決定]]",
+    senderAgentId: "codex",
+    participants: parts,
+    roles,
+  });
+  assert.deepEqual(recallDir.recallQueries, ["OAuth2 の過去決定"]);
+  assert.equal(recallDir.cleanedText, "@[[user]] 過去の認証方針を確認します。");
+
+  const recallPlan = resolveAgentFanoutPlan({
+    senderAgentId: "codex",
+    participants: parts,
+    roles,
+    mentioned: [],
+    directives: recallDir,
+    nameOf: extNameOf,
+  });
+  assert.deepEqual(recallPlan.targets, ["librarian"]);
+  assert.deepEqual(recallPlan.bypassGateFor, ["librarian"]);
+  assert.match(recallPlan.workflowNote ?? "", /記憶検索依頼/);
+  assert.match(recallPlan.workflowNote ?? "", /OAuth2 の過去決定/);
 });

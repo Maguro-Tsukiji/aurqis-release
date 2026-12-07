@@ -171,9 +171,9 @@ const EN: Record<string, string> = {
   "レビュアー": "Reviewer",
   "レビュー": "Review",
   "差分精査・品質とエッジケース検証": "Diff review, quality & edge-case checks",
-  "相談・リサーチ": "Advisor",
-  "相談": "Advisor",
-  "調査・アイデア出し・ドキュメント整理": "Research, brainstorming, and docs",
+  "オブザーバー（司書）": "Observer (Librarian)",
+  "司書": "Observer",
+  "会話の自動抽出・メモリ整理・意味検索": "Auto-extract memories, curate summaries & semantic recall",
   "名前・人格・権限を自由に設定": "Customize name, soul, and permissions freely",
   "表示名": "Display name",
   "例: 実装担当": "e.g. Builder",
@@ -787,8 +787,8 @@ const EN: Record<string, string> = {
   "Role未決定": "Role unset",
   "Role未決定（決定するまで開発に着手しません）": "Roles unset (development waits until all roles are decided)",
   "Role 未決定あり（全員決定するまで開発に着手しません）": "Roles unset — development waits until every role is decided",
-  "複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。": "In multi-agent threads, assign each agent a Role (Conductor / Executor / Reviewer). Agents will not start development until all roles are decided. A Conductor can assign roles to other agents.",
-  "複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。": "In multi-agent threads, assign each agent a Role (Conductor / Executor / Reviewer). You can leave roles unset on creation; agents will not start development until all roles are decided. A Conductor can assign roles to other agents.",
+  "複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。": "In multi-agent threads, assign each agent a Role (Conductor / Executor / Reviewer / Observer). Agents will not start development until all roles are decided. A Conductor can assign roles to other agents.",
+  "複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。": "In multi-agent threads, assign each agent a Role (Conductor / Executor / Reviewer / Observer). You can leave roles unset on creation; agents will not start development until all roles are decided. A Conductor can assign roles to other agents.",
   // Worktree changes card & read receipt
   "変更の提案": "Proposed changes",
   "（worktree で作業しました）": "(worked in isolated worktree)",
@@ -811,4 +811,9 @@ const EN: Record<string, string> = {
   "まだスレッドがありません。タブバーの＋から作成できます。": "No threads yet. Create one from the + button in the tab bar.",
   "たった今": "just now",
   "方針の承認": "Policy approval",
+  // Observer / Thread summary
+  "スレッド要約（司書メモリ）": "Thread summary (Observer memory)",
+  "Observer（司書）の [[summary:...]] で自動更新されます。手動で編集することもできます。": "Updated automatically by Observer via [[summary:...]], or edit manually.",
+  "[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。手動で追加することもできます。": "Recorded automatically from [[decision]] replies or Conductor / Observer [[pin:...]] tags, or add manually.",
+  "クリア": "Clear",
 };

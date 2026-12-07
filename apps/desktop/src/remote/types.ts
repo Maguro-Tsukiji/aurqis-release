@@ -174,6 +174,7 @@ export interface PeerChat {
   participants: string[];
   participantRoles?: Record<string, ThreadAgentRole>;
   decisionLog?: string[];
+  threadSummary?: string;
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   sessionAgents: string[];
   pinned?: boolean;

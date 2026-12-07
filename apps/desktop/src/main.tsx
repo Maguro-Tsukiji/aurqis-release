@@ -71,8 +71,11 @@ import {
 } from "./thread-roles";
 import {
   appendDecisionLog,
+  applyDecisionLogMutations,
   formatDecisionLogBlock,
+  formatThreadSummaryBlock,
   formatWorktreeReviewContext,
+  normalizeThreadSummary,
   removeDecisionLogEntry,
   updateDecisionLogEntry,
   type WorktreeStatusLike,
@@ -1098,11 +1101,12 @@ function App() {
           // the marker; a reply that is ONLY the marker stays a
           // no-reply (handled below).
           if (fullText.trim() !== "[[no-reply]]") {
-            fullText = fullText.replace(/\s*\[\[no-reply\]\]\s*$/, "");
+            fullText = fullText.replace(/\s*\[\[no-reply\]\]\s*/g, " ").trim();
           }
           // Board rule: an agent with nothing to add answers
           // [[no-reply]]; that turn never reaches the thread.
           const noReply = !owner.chat.dmAgent && fullText.trim() === "[[no-reply]]";
+          let silentMemoryOnly = false;
           // Items 107/108: consume this turn's trigger post (set
           // when a notification started the turn). A real post
           // quotes it via replyTo; a no-reply leaves a 👀 on it.
@@ -1153,13 +1157,22 @@ function App() {
             workflowRes = wf;
             pendingReviewsMapRef.current.set(chatId, wf.nextReviews);
             fullText = wf.cleanedText;
-            if (!fullText) {
+            const senderRole = normalizeParticipantRoles(chatForFanout.participantRoles, parts)[agentId];
+            silentMemoryOnly =
+              senderRole === "Observer" &&
+              wf.hasMemoryOps &&
+              !fullText &&
+              !wf.isDecision &&
+              wf.recallQueries.length === 0;
+            if (!fullText && !silentMemoryOnly) {
               if (wf.isDecision) fullText = "オーナーの判断をお願いします。";
               else if (wf.taskDone) fullText = "タスクを完了しました。";
               else if (wf.reviewFix) fullText = "修正を依頼しました。";
               else if (wf.reviewOk) fullText = "レビュー OK です。";
               else if (wf.mergeRequest) fullText = "完了した変更のベースブランチ統合を申請します。";
+              else if (wf.recallQueries.length > 0) fullText = `記憶検索を依頼しました：${wf.recallQueries.join(" / ")}`;
               else if (wf.pinnedDecisions.length > 0) fullText = `確定事項を記録しました：${wf.pinnedDecisions.join(" / ")}`;
+              else if (wf.hasMemoryOps) fullText = "スレッドメモリを更新しました。";
               else if (wf.resetTargets.length > 0) fullText = "対象エージェントのセッションをリセットしました。";
             }
             const mentioned = parseMentions(fullText, agentListRef.current);
@@ -1172,8 +1185,19 @@ function App() {
               nameOf,
               userMarker: USER_MARKER,
             });
-            if (wf.pinnedDecisions.length > 0) {
-              fanoutPlan.systemNotes.push(`確定事項を記録しました：${wf.pinnedDecisions.join(" / ")}`);
+            if (wf.hasMemoryOps) {
+              const memParts: string[] = [];
+              if (wf.pinnedDecisions.length > 0) memParts.push(`追加 ${wf.pinnedDecisions.length}`);
+              if (wf.memoryUpdates.length > 0) memParts.push(`更新 ${wf.memoryUpdates.length}`);
+              if (wf.unpinnedIndices.length > 0) memParts.push(`忘却 ${wf.unpinnedIndices.length}`);
+              if (wf.threadSummary) memParts.push("要約更新");
+              if (senderRole === "Observer") {
+                fanoutPlan.systemNotes.push(`📚 司書（${nameOf(agentId)}）がスレッドメモリを更新しました（${memParts.join(" / ")}）`);
+              } else if (wf.pinnedDecisions.length > 0 && memParts.length === 1) {
+                fanoutPlan.systemNotes.push(`確定事項を記録しました：${wf.pinnedDecisions.join(" / ")}`);
+              } else {
+                fanoutPlan.systemNotes.push(`スレッドメモリを更新しました（${memParts.join(" / ")}）`);
+              }
             }
           }
           commitDeliveredCursorForTurn(chatId, agentId, sessionId);
@@ -1188,19 +1212,23 @@ function App() {
               const needChatUpdate =
                 !!nextRolesToSave ||
                 !!workflowRes?.isDecision ||
-                (workflowRes?.pinnedDecisions.length ?? 0) > 0 ||
+                !!workflowRes?.hasMemoryOps ||
                 !!workflowRes?.taskDone ||
                 !!workflowRes?.reviewFix ||
                 !!workflowRes?.reviewOk;
               const nextChats = needChatUpdate
                 ? prev.chats.map((c) => {
                     if (c.id !== chatId) return c;
-                    let nextLog = c.decisionLog;
-                    if (workflowRes?.pinnedDecisions.length) {
-                      for (const item of workflowRes.pinnedDecisions) {
-                        nextLog = appendDecisionLog(nextLog, item);
-                      }
-                    }
+                    const nextLog = workflowRes?.hasMemoryOps
+                      ? applyDecisionLogMutations(c.decisionLog, {
+                          updates: workflowRes.memoryUpdates,
+                          unpins: workflowRes.unpinnedIndices,
+                          pins: workflowRes.pinnedDecisions,
+                        })
+                      : c.decisionLog;
+                    const nextSummary = workflowRes?.threadSummary
+                      ? normalizeThreadSummary(workflowRes.threadSummary)
+                      : undefined;
                     const nextReviews = workflowRes && (workflowRes.taskDone || workflowRes.reviewFix || workflowRes.reviewOk)
                       ? workflowRes.nextReviews
                       : undefined;
@@ -1208,6 +1236,7 @@ function App() {
                       ...c,
                       ...(nextRolesToSave ? { participantRoles: nextRolesToSave } : {}),
                       ...(nextLog !== c.decisionLog ? { decisionLog: nextLog } : {}),
+                      ...(nextSummary ? { threadSummary: nextSummary } : {}),
                       ...(nextReviews !== undefined ? { pendingReviews: nextReviews.length > 0 ? nextReviews : undefined } : {}),
                       ...(workflowRes?.isDecision
                         ? { awaitingDecision: { byAgentId: agentId, summary: fullText.slice(0, 120), at: Date.now() } }
@@ -1224,7 +1253,7 @@ function App() {
               // arrived first, and only then by the streaming flag.
               let index = streamedId ? msgs.findIndex((m) => m.id === streamedId) : -1;
               if (index < 0) index = msgs.findLastIndex((m) => m.chatId === chatId && m.kind === "agent" && m.streaming && m.sessionId === sessionId);
-              if (noReply) {
+              if (noReply || silentMemoryOnly) {
                 if (index >= 0) msgs.splice(index, 1);
                 let out = msgs;
                 if (trig) {
@@ -1233,6 +1262,18 @@ function App() {
                     const who = m.reactions?.["👀"] ?? [];
                     return who.includes(agentId) ? m : { ...m, reactions: { ...(m.reactions ?? {}), "👀": [...who, agentId] } };
                   });
+                }
+                if (silentMemoryOnly && fanoutPlan?.systemNotes.length) {
+                  out = [
+                    ...out,
+                    ...fanoutPlan.systemNotes.map((noteText) => ({
+                      id: uid("m"),
+                      chatId,
+                      kind: "system" as const,
+                      text: noteText,
+                      ts: Date.now(),
+                    })),
+                  ];
                 }
                 return { ...prev, chats: nextChats, messages: out };
               }
@@ -1270,7 +1311,7 @@ function App() {
               return { ...prev, chats: nextChats, messages: msgs };
             });
           };
-          if (!noReply && Array.isArray(rawAtts) && rawAtts.length) {
+          if (!noReply && !silentMemoryOnly && Array.isArray(rawAtts) && rawAtts.length) {
             void (async () => {
               const stored: MsgAttachment[] = [];
               for (const r of rawAtts.slice(0, 6)) {
@@ -1290,7 +1331,7 @@ function App() {
           // check the thread and reply only if they have something).
           // The completed message itself goes along explicitly: in
           // state it may still be flagged streaming at this point.
-          if (!noReply && fullText && !owner.chat.dmAgent) {
+          if (!noReply && !silentMemoryOnly && fullText && !owner.chat.dmAgent) {
             const extra: Msg = {
               id: streamed?.id ?? uid("m"),
               chatId,
@@ -2062,8 +2103,9 @@ function App() {
     const projText = proj ? `このスレッドはプロジェクト「${proj.name}」（フォルダ: ${proj.folder}）のものです。他のプロジェクトの話題と混同しないでください。` : "このスレッドはどのプロジェクトにも属していません。";
     const fileText = transcriptPath ? `このスレッドの全文（過去の発言すべて）はファイルにあります。経緯が必要なら読んでください： ${transcriptPath}。` : "";
     const roleGuidance = buildMultiAgentRoleGuidance(parts, chat.participantRoles, nameOf, USER_MARKER, !!stateRef.current.autoMergeOnConductorComplete);
+    const summaryBlock = formatThreadSummaryBlock(chat.threadSummary);
     const decisionBlock = formatDecisionLogBlock(chat.decisionLog);
-    return `[スレッド共有情報] ここは AURQIS の共有スレッド「${chat.title}」です。参加エージェント: ${names}。発言者ラベルの ${USER_MARKER} はオーナー（このアプリの利用者、表示名「${userDisplayName(stateRef.current)}」）です。${projText}${fileText}このスレッドはメッセージボードと同じ仕組みです：新しい発言があると参加者全員に通知が届きます。通知を受けたら直近の発言を確認し、返事が必要だと思えば返信してください。返事が不要なら [[no-reply]] とだけ返してください（スレッドには表示されません）。他のエージェントに質問・依頼したいときは、返信文の中に @相手のID を含めて書いてください。オーナー（${USER_MARKER}）だけに返信し他のエージェントへ通知したくないときだけ @${USER_MARKER} を明示してください。${roleGuidance}${decisionBlock}\n\n`;
+    return `[スレッド共有情報] ここは AURQIS の共有スレッド「${chat.title}」です。参加エージェント: ${names}。発言者ラベルの ${USER_MARKER} はオーナー（このアプリの利用者、表示名「${userDisplayName(stateRef.current)}」）です。${projText}${fileText}このスレッドはメッセージボードと同じ仕組みです：新しい発言があると参加者全員に通知が届きます。通知を受けたら直近の発言を確認し、返事が必要だと思えば返信してください。返事が不要なら [[no-reply]] とだけ返してください（スレッドには表示されません）。他のエージェントに質問・依頼したいときは、返信文の中に @相手のID を含めて書いてください。オーナー（${USER_MARKER}）だけに返信し他のエージェントへ通知したくないときだけ @${USER_MARKER} を明示してください。${roleGuidance}${summaryBlock}${decisionBlock}\n\n`;
   };
 
   // A standalone-only agent (Antigravity) is an interactive,
@@ -2303,6 +2345,13 @@ function App() {
     setUi((prev) => ({
       ...prev,
       chats: prev.chats.map((c) => (c.id === chatId ? { ...c, decisionLog: removeDecisionLogEntry(c.decisionLog, index) } : c)),
+    }));
+  };
+  const updateThreadSummary = (chatId: string, rawText: string) => {
+    const normalized = normalizeThreadSummary(rawText);
+    setUi((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) => (c.id === chatId ? { ...c, threadSummary: normalized || undefined } : c)),
     }));
   };
   const dismissAwaitingDecision = (chatId: string) => {
@@ -3424,6 +3473,7 @@ function App() {
           onAddDecisionLog={addDecisionLogEntry}
           onEditDecisionLog={editDecisionLogEntry}
           onRemoveDecisionLog={deleteDecisionLogEntry}
+          onUpdateThreadSummary={updateThreadSummary}
           onResetRemoteSessions={(peerId, chatId, agentIds) => sendRemoteFrame(peerId, { type: "reset-sessions", chatId, agentIds })}
           onAddRemoteDecisionLog={(peerId, chatId, text) => sendRemoteFrame(peerId, { type: "decision-log", chatId, action: "add", text })}
           onEditRemoteDecisionLog={(peerId, chatId, index, text) => sendRemoteFrame(peerId, { type: "decision-log", chatId, action: "edit", index, text })}

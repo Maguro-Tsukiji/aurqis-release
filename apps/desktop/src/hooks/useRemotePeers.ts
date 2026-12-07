@@ -271,6 +271,7 @@ export function useRemotePeers({
             ? { participantRoles: normalizeParticipantRoles(c.participantRoles, participantsOf(c)) }
             : {}),
           ...(c.decisionLog && c.decisionLog.length > 0 ? { decisionLog: c.decisionLog } : {}),
+          ...(c.threadSummary ? { threadSummary: c.threadSummary } : {}),
           ...(c.awaitingDecision
             ? {
                 awaitingDecision: {

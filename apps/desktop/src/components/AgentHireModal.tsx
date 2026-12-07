@@ -7,7 +7,7 @@ import { AGENT_COLORS, CAP_LABELS, adapterIdOf, effectiveAgents } from "../helpe
 import { AgentAvatar } from "./Icons";
 
 export interface HirePreset {
-  id: "conductor" | "executor" | "reviewer" | "advisor" | "custom";
+  id: "conductor" | "executor" | "reviewer" | "observer" | "custom";
   icon: string;
   label: string;
   badge: string;
@@ -49,14 +49,14 @@ export const HIRE_PRESETS: readonly HirePreset[] = [
     soul: "あなたは厳格で建設的なレビュアー（Reviewer）です。バグ・エッジケース・設計の不整合・保守性・セキュリティの観点で差分を精査し、問題がある箇所は具体的な修正案と根拠を添えて指摘してください。",
   },
   {
-    id: "advisor",
-    icon: "💡",
-    label: "相談・リサーチ",
-    badge: "Advisor",
-    nameSuffix: "相談",
-    desc: "調査・アイデア出し・ドキュメント整理",
+    id: "observer",
+    icon: "📚",
+    label: "オブザーバー（司書）",
+    badge: "Observer",
+    nameSuffix: "司書",
+    desc: "会話の自動抽出・メモリ整理・意味検索",
     approval: "ask",
-    soul: "あなたは相談・調査・壁打ちを担当するアドバイザーです。多角的な視点で選択肢のメリット・デメリットを整理し、わかりやすく提案やドキュメントのたたき台を作成してください。",
+    soul: "あなたはスレッドのメモリを管理するオブザーバー（司書 / Observer）です。コード編集やコマンド実行は行わず、会話から確定事項・仕様変更・重要文脈を自動抽出し、[[pin:内容]]・[[mem-update:番号=新内容]]・[[unpin:番号]]・[[summary:現在地の要約]] を使ってスレッドの記憶を常に最新・簡潔に保ってください。普段はチャット本文を書かずメモリタグのみ（または [[no-reply]]）でサイレント更新し、[[recall:質問]] や @メンションで記憶検索を求められたとき、または過去の決定との矛盾を見つけたときだけ簡潔に回答します。",
   },
   {
     id: "custom",

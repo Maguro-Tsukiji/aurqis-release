@@ -59,6 +59,8 @@ export interface ChatThread {
   participantRoles?: Record<string, ThreadAgentRole>;
   // Rolling summary of owner decisions and pinned thread policies (injected into new sessions).
   decisionLog?: string[];
+  // Rolling thread state summary maintained by Observer (Librarian) or owner (injected into new sessions).
+  threadSummary?: string;
   // Set when an agent emits [[decision]]; cleared when the owner replies (capturing the answer into decisionLog).
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   // Persisted Executor -> Reviewer tracking entries so app restarts do not lose review state.

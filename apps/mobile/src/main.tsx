@@ -1826,11 +1826,18 @@ function ThreadView({
                 </div>
               )}
 
+              {!chat.dmAgent && chat.threadSummary && (
+                <div className="info-sheet-sec">
+                  <div className="info-sheet-head">スレッド要約（司書メモリ）</div>
+                  <p className="pair-note">{chat.threadSummary}</p>
+                </div>
+              )}
+
               {!chat.dmAgent && (
                 <div className="info-sheet-sec">
                   <div className="info-sheet-head">確定事項（Decision Log）</div>
                   {(chat.decisionLog ?? []).length === 0 ? (
-                    <p className="pair-note">[[decision]] への回答や [[pin:...]] で自動記録されます。</p>
+                    <p className="pair-note">[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。</p>
                   ) : (
                     <ol className="m-decision-list">
                       {(chat.decisionLog ?? []).map((item, idx) => (

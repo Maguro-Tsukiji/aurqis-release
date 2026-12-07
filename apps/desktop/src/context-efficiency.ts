@@ -262,6 +262,61 @@ export function formatDecisionLogBlock(decisionLog: readonly string[] | undefine
 }
 
 /**
+ * Normalize a rolling thread summary maintained by the Observer (Librarian).
+ */
+export function normalizeThreadSummary(raw: string | undefined, maxChars = 600): string {
+  if (!raw) return "";
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars)}…` : cleaned;
+}
+
+/**
+ * Render a thread's rolling summary for injection into fresh/reset sessions.
+ */
+export function formatThreadSummaryBlock(threadSummary: string | undefined): string {
+  const normalized = normalizeThreadSummary(threadSummary);
+  if (!normalized) return "";
+  return `\n[スレッド要約（司書メモリ）]\n${normalized}\n`;
+}
+
+/**
+ * Apply structured memory mutations (in-place updates, index removals, and new
+ * pins) emitted by an Observer or Conductor in a single turn.
+ * Updates run first, removals run in descending index order so indices stay
+ * aligned, and new pins are appended last.
+ */
+export function applyDecisionLogMutations(
+  current: readonly string[] | undefined,
+  ops: {
+    updates?: ReadonlyArray<{ index: number; text: string }>;
+    unpins?: readonly number[];
+    pins?: readonly string[];
+  },
+  cap = 20,
+  maxEntryChars = 180,
+): string[] {
+  let list = [...(current ?? [])];
+  if (ops.updates?.length) {
+    for (const u of ops.updates) {
+      list = updateDecisionLogEntry(list, u.index, u.text, maxEntryChars);
+    }
+  }
+  if (ops.unpins?.length) {
+    const descUnique = [...new Set(ops.unpins)].sort((a, b) => b - a);
+    for (const idx of descUnique) {
+      list = removeDecisionLogEntry(list, idx);
+    }
+  }
+  if (ops.pins?.length) {
+    for (const item of ops.pins) {
+      list = appendDecisionLog(list, item, cap, maxEntryChars);
+    }
+  }
+  return list;
+}
+
+/**
  * Update an existing decision log entry by index (normalized and length-bounded).
  */
 export function updateDecisionLogEntry(

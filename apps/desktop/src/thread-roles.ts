@@ -1,4 +1,4 @@
-export const THREAD_AGENT_ROLES = ["Conductor", "Executor", "Reviewer"] as const;
+export const THREAD_AGENT_ROLES = ["Conductor", "Executor", "Reviewer", "Observer"] as const;
 export type ThreadAgentRole = (typeof THREAD_AGENT_ROLES)[number];
 
 export interface ThreadReviewEntry {
@@ -27,6 +27,7 @@ export function parseThreadAgentRole(raw: unknown): ThreadAgentRole | undefined 
   if (norm === "conductor") return "Conductor";
   if (norm === "executor") return "Executor";
   if (norm === "reviewer") return "Reviewer";
+  if (norm === "observer") return "Observer";
   return undefined;
 }
 
@@ -181,6 +182,10 @@ const REVIEW_FIX_TAG_RE = /\[\[\s*review[-_ ]?fix(?:\s*:\s*@?([A-Za-z0-9._-]+))?
 const REVIEW_OK_TAG_RE = /\[\[\s*review[-_ ]?ok(?:\s*:\s*@?([A-Za-z0-9._-]+))?\s*\]\]/gi;
 const MERGE_TAG_RE = /\[\[\s*merge(?:\s*:\s*@?([A-Za-z0-9._-]+))?\s*\]\]/gi;
 const PIN_TAG_RE = /\[\[\s*pin\s*:\s*([^\]]+?)\s*\]\]/gi;
+const UNPIN_TAG_RE = /\[\[\s*unpin\s*:\s*#?(\d+)\s*\]\]/gi;
+const MEM_UPDATE_TAG_RE = /\[\[\s*mem[-_ ]?update\s*:\s*#?(\d+)\s*=\s*([^\]]+?)\s*\]\]/gi;
+const SUMMARY_TAG_RE = /\[\[\s*summary\s*:\s*([^\]]+?)\s*\]\]/gi;
+const RECALL_TAG_RE = /\[\[\s*recall\s*:\s*([^\]]+?)\s*\]\]/gi;
 const RESET_TAG_RE = /\[\[\s*reset\s*:\s*@?([A-Za-z0-9._-]+)\s*\]\]/gi;
 
 export interface WorkflowDirectiveResult {
@@ -192,6 +197,11 @@ export interface WorkflowDirectiveResult {
   reviewOk: { executorId?: string } | null;
   mergeRequest: { executorId?: string } | null;
   pinnedDecisions: string[];
+  memoryUpdates: Array<{ index: number; text: string }>;
+  unpinnedIndices: number[];
+  threadSummary?: string;
+  recallQueries: string[];
+  hasMemoryOps: boolean;
   resetTargets: string[];
   nextReviews: ThreadReviewEntry[];
 }
@@ -266,8 +276,20 @@ export function parseWorkflowDirectives(opts: {
   let reviewOk: { executorId?: string } | null = null;
   let mergeRequest: { executorId?: string } | null = null;
   const pinnedDecisions: string[] = [];
+  const memoryUpdates: Array<{ index: number; text: string }> = [];
+  const unpinnedIndices: number[] = [];
+  let threadSummary: string | undefined;
+  const recallQueries: string[] = [];
   const resetTargets: string[] = [];
   let nextReviews: ThreadReviewEntry[] = [...(opts.currentReviews ?? [])];
+
+  if (multi) {
+    RECALL_TAG_RE.lastIndex = 0;
+    for (const m of prose.matchAll(RECALL_TAG_RE)) {
+      const q = m[1]?.replace(/\s+/g, " ").trim();
+      if (q) recallQueries.push(q);
+    }
+  }
 
   if (multi && senderRole === "Executor") {
     if (TASK_DONE_TAG_RE.test(prose)) {
@@ -364,13 +386,50 @@ export function parseWorkflowDirectives(opts: {
     }
   }
 
+  if (multi && (senderRole === "Conductor" || senderRole === "Observer")) {
+    if (senderRole === "Observer") {
+      PIN_TAG_RE.lastIndex = 0;
+      for (const m of prose.matchAll(PIN_TAG_RE)) {
+        const item = m[1]?.replace(/\s+/g, " ").trim();
+        if (item) pinnedDecisions.push(item);
+      }
+    }
+    MEM_UPDATE_TAG_RE.lastIndex = 0;
+    for (const m of prose.matchAll(MEM_UPDATE_TAG_RE)) {
+      const oneBased = Number.parseInt(m[1] ?? "", 10);
+      const item = m[2]?.replace(/\s+/g, " ").trim();
+      if (Number.isSafeInteger(oneBased) && oneBased >= 1 && item) {
+        memoryUpdates.push({ index: oneBased - 1, text: item });
+      }
+    }
+    UNPIN_TAG_RE.lastIndex = 0;
+    for (const m of prose.matchAll(UNPIN_TAG_RE)) {
+      const oneBased = Number.parseInt(m[1] ?? "", 10);
+      if (Number.isSafeInteger(oneBased) && oneBased >= 1) {
+        unpinnedIndices.push(oneBased - 1);
+      }
+    }
+    SUMMARY_TAG_RE.lastIndex = 0;
+    for (const m of prose.matchAll(SUMMARY_TAG_RE)) {
+      const summary = m[1]?.replace(/\s+/g, " ").trim();
+      if (summary) threadSummary = summary;
+    }
+  }
+
+  const hasMemoryOps =
+    pinnedDecisions.length > 0 ||
+    memoryUpdates.length > 0 ||
+    unpinnedIndices.length > 0 ||
+    !!threadSummary;
+
   const hadControlTag =
     isDecision ||
     taskDone ||
     !!reviewFix ||
     !!reviewOk ||
     !!mergeRequest ||
-    pinnedDecisions.length > 0 ||
+    hasMemoryOps ||
+    recallQueries.length > 0 ||
     resetTargets.length > 0;
   let cleanedText = opts.text;
   if (hadControlTag) {
@@ -382,6 +441,10 @@ export function parseWorkflowDirectives(opts: {
       if (reviewOk) out = out.replace(REVIEW_OK_TAG_RE, "");
       if (mergeRequest) out = out.replace(MERGE_TAG_RE, "");
       if (pinnedDecisions.length > 0) out = out.replace(PIN_TAG_RE, "");
+      if (memoryUpdates.length > 0) out = out.replace(MEM_UPDATE_TAG_RE, "");
+      if (unpinnedIndices.length > 0) out = out.replace(UNPIN_TAG_RE, "");
+      if (threadSummary) out = out.replace(SUMMARY_TAG_RE, "");
+      if (recallQueries.length > 0) out = out.replace(RECALL_TAG_RE, "");
       if (resetTargets.length > 0) out = out.replace(RESET_TAG_RE, "");
       return out;
     })
@@ -399,6 +462,11 @@ export function parseWorkflowDirectives(opts: {
     reviewOk,
     mergeRequest,
     pinnedDecisions,
+    memoryUpdates,
+    unpinnedIndices,
+    ...(threadSummary ? { threadSummary } : {}),
+    recallQueries,
+    hasMemoryOps,
     resetTargets,
     nextReviews,
   };
@@ -432,6 +500,7 @@ export function resolveAgentFanoutPlan(opts: {
   const mentionedOthers = opts.mentioned.filter((id) => otherSet.has(id));
   const conductors = others.filter((id) => roles[id] === "Conductor");
   const reviewers = others.filter((id) => roles[id] === "Reviewer");
+  const observers = others.filter((id) => roles[id] === "Observer");
 
   const forced = new Set<string>();
   const notes: string[] = [];
@@ -459,13 +528,22 @@ export function resolveAgentFanoutPlan(opts: {
   }
 
   if (opts.directives.reviewOk) {
-    for (const id of conductors) forced.add(id);
+    for (const id of [...conductors, ...observers]) forced.add(id);
     const execId = opts.directives.reviewOk.executorId;
     const execLabel = execId ? `${opts.nameOf(execId)}（@${execId}）` : "担当 Executor";
     const mergeHint = execId ? `[[merge:@${execId}]]` : "[[merge]]";
     notes.push(
       `【レビューOK】Reviewer ${senderLabel} が ${execLabel} のタスクを承認しました。` +
       `Conductor は確認のうえ、完了してベースブランチへ統合する際は ${mergeHint} を付けてオーナー（${userMarker}）へ報告してください。`,
+    );
+  }
+
+  if (opts.directives.recallQueries.length > 0 && observers.length > 0) {
+    for (const id of observers) forced.add(id);
+    const queryList = opts.directives.recallQueries.join(" / ");
+    notes.push(
+      `【記憶検索依頼 [[recall]]】${senderLabel} が司書（Observer）へ関連記憶の検索を依頼しました（クエリ: ${queryList}）。` +
+      `Observer はスレッド要約・確定事項メモ・必要に応じて全文トランスクリプトを確認し、該当する過去の決定・経緯・注意点を簡潔に回答してください。`,
     );
   }
 
@@ -548,14 +626,16 @@ export function buildMultiAgentRoleGuidance(
     `Executor はタスク完了時に [[task-done]] を付けて報告してください（ホストが Conductor と Reviewer に必ず通知します）。` +
     `Reviewer はどの Executor のタスクかを把握し、修正依頼時は [[review-fix:@ExecutorのID]]（1件なら [[review-fix]] 可）で元の Executor と Conductor に通知し、OK 判定時は [[review-ok:@ExecutorのID]]（同上）で Conductor に通知してください。` +
     `${mergeRule}` +
-    `重要な方針が決まったとき、Conductor は [[pin:決定事項の要約]] を付けるとスレッドの確定事項メモに記録されます。` +
-    `タスクの区切りでコンテキストを整理したいとき、Conductor は [[reset:@相手のID]] または [[reset:all]] で他エージェントのセッションをリセットできます（確定事項メモは次回セッションに引き継がれます）。` +
+    `重要な方針が決まったとき、Conductor または Observer は [[pin:決定事項の要約]] で確定事項メモへ追記でき、既存項目の上書きは [[mem-update:番号=新しい内容]]、不要・陳腐化した項目の忘却は [[unpin:番号]]、現在地のローリング要約は [[summary:要約]] で更新できます。` +
+    `過去の決定や経緯を調べたいときは、どのメンバーでも [[recall:検索したい内容]] で Observer（司書）へ意味検索を依頼できます。` +
+    `タスクの区切りでコンテキストを整理したいとき、Conductor は [[reset:@相手のID]] または [[reset:all]] で他エージェントのセッションをリセットできます（確定事項メモと司書要約は次回セッションに引き継がれます）。` +
     `議論の中でオーナー（${userMarker}）の判断・決定が必要な場合は、参加者全員にメンションしつつ [[decision]] を付けて決定を待ってください（ホストが他エージェントへ強制割り込み通知し、思考中の内容に加えて検討しつつ重複作業を防ぎます）。`;
   const roleDefs =
-    `この複数エージェントスレッドでは、各参加エージェントに Role（Conductor / Executor / Reviewer の3タイプ）を割り当てます。` +
+    `この複数エージェントスレッドでは、各参加エージェントに Role（Conductor / Executor / Reviewer / Observer の4タイプ）を割り当てます。` +
     `Conductor は進行・方針決定と他の参加エージェントの Role 設定・最終統合を担当し、Executor は実装・開発作業、Reviewer はレビュー・検証を担当します。` +
+    `Observer（司書）はコード編集やコマンド実行を行わず、会話から確定事項・仕様変更を自動抽出して [[pin:...]] / [[mem-update:番号=...]] / [[unpin:番号]] / [[summary:...]] でスレッドのメモリを最新に保ちます。Observer は通常チャット本文を書かずにメモリタグのみ（または [[no-reply]]）でサイレント更新し、[[recall:...]] や @メンションで記憶検索を求められたとき・過去の決定との矛盾を見つけたときだけ簡潔に発言してください。` +
     `現在の Role 割り当て: ${roleSummary}。` +
-    `Conductor は返信文の中に [[role:@相手のID=Conductor|Executor|Reviewer]]（複数可）と書くことで、他の参加エージェントの Role を設定・変更できます（Conductor 以外が書いても適用されません）。` +
+    `Conductor は返信文の中に [[role:@相手のID=Conductor|Executor|Reviewer|Observer]]（複数可）と書くことで、他の参加エージェントの Role を設定・変更できます（Conductor 以外が書いても適用されません）。` +
     workflowRules;
   if (missing.length > 0) {
     const missingNames = missing.map((id) => `${nameOf(id)}（@${id}）`).join("、");
@@ -589,17 +669,17 @@ export function buildNotifyRoleSummary(
   const mergeHint = autoMergeToMain
     ? "Conductor: 統合実行は [[merge:@ExecutorID]]（自動マージON）"
     : "Conductor: 統合許可依頼は [[merge:@ExecutorID]]";
-  const tagReminder = `\n[連携タグ] オーナーのみ宛: @${userMarker} / Executor完了: [[task-done]] / Reviewer修正: [[review-fix:@ExecutorID]] / Reviewer承認: [[review-ok:@ExecutorID]] / ${mergeHint} / オーナー判断待ち(強制割込): [[decision]]`;
+  const tagReminder = `\n[連携タグ] オーナーのみ宛: @${userMarker} / Executor完了: [[task-done]] / Reviewer修正: [[review-fix:@ExecutorID]] / Reviewer承認: [[review-ok:@ExecutorID]] / ${mergeHint} / 司書メモリ: [[pin:...]] [[mem-update:番号=...]] [[unpin:番号]] [[summary:...]] / 記憶検索: [[recall:質問]] / オーナー判断待ち(強制割込): [[decision]]`;
   if (missing.length > 0) {
     const missingNames = missing.map((id) => `${nameOf(id)}（@${id}）`).join("、");
     return (
       `\n\n[Role状況] ${roleSummary}${reviewSummary}` +
-      `\n【重要】Role が未決定のエージェントがいます（未決定: ${missingNames}）。全員の Role（Conductor / Executor / Reviewer）が決定するまでは開発作業（ファイル編集・コマンド実行）に着手しないでください。オーナー（${userMarker}）または Conductor と Role を決定してください（Conductor は [[role:@相手のID=Conductor|Executor|Reviewer]] で他のエージェントの Role を設定できます）。${tagReminder}`
+      `\n【重要】Role が未決定のエージェントがいます（未決定: ${missingNames}）。全員の Role（Conductor / Executor / Reviewer / Observer）が決定するまでは開発作業（ファイル編集・コマンド実行）に着手しないでください。オーナー（${userMarker}）または Conductor と Role を決定してください（Conductor は [[role:@相手のID=Conductor|Executor|Reviewer|Observer]] で他のエージェントの Role を設定できます）。${tagReminder}`
     );
   }
   return (
     `\n\n[Role状況] ${roleSummary}${reviewSummary}` +
-    `\n自分の Role に沿って対応してください（Role は実作業の担当区分であり、議論・相談・意見出しなどの会話には Role に関係なく参加して構いません。Conductor は [[role:@相手のID=Conductor|Executor|Reviewer]] で他のエージェントの Role を変更できます）。${tagReminder}`
+    `\n自分の Role に沿って対応してください（Role は実作業の担当区分であり、議論・相談・意見出しなどの会話には Role に関係なく参加して構いません。Observer は原則メモリタグのみでサイレント整理し [[recall:...]] や矛盾検知時のみ簡潔に発言してください。Conductor は [[role:@相手のID=Conductor|Executor|Reviewer|Observer]] で他のエージェントの Role を変更できます）。${tagReminder}`
   );
 }
 

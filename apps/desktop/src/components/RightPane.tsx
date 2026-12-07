@@ -91,6 +91,7 @@ export interface RightPaneProps {
   onAddDecisionLog: (chatId: string, text: string) => void;
   onEditDecisionLog: (chatId: string, index: number, text: string) => void;
   onRemoveDecisionLog: (chatId: string, index: number) => void;
+  onUpdateThreadSummary: (chatId: string, text: string) => void;
   onResetRemoteSessions?: (peerId: string, chatId: string, agentIds: readonly string[]) => void;
   onAddRemoteDecisionLog?: (peerId: string, chatId: string, text: string) => void;
   onEditRemoteDecisionLog?: (peerId: string, chatId: string, index: number, text: string) => void;
@@ -182,6 +183,7 @@ export function RightPane({
   onAddDecisionLog,
   onEditDecisionLog,
   onRemoveDecisionLog,
+  onUpdateThreadSummary,
   onResetRemoteSessions,
   onAddRemoteDecisionLog,
   onEditRemoteDecisionLog,
@@ -256,10 +258,14 @@ export function RightPane({
         const [decisionDraft, setDecisionDraft] = React.useState("");
         const [editingDecisionIdx, setEditingDecisionIdx] = React.useState<number | null>(null);
         const [editingDecisionText, setEditingDecisionText] = React.useState("");
+        const [editingSummary, setEditingSummary] = React.useState(false);
+        const [summaryDraft, setSummaryDraft] = React.useState("");
         React.useEffect(() => {
           setDecisionDraft("");
           setEditingDecisionIdx(null);
           setEditingDecisionText("");
+          setEditingSummary(false);
+          setSummaryDraft("");
         }, [activeChat?.id, activeRemotePeer?.id, activeRemoteChat?.id]);
         function pageUrl(id: string) {
           const live = livePages[id];
@@ -1497,10 +1503,18 @@ export function RightPane({
                     <div className="info-row"><span>発言数</span><b>エージェント {counts.agent}・あなた {counts.user}・システム {counts.system}・アクティビティ {counts.activity}</b></div>
                     {!activeRemoteChat.dmAgent && (
                       <>
+                        {activeRemoteChat.threadSummary && (
+                          <>
+                            <div className="info-sec">{t("スレッド要約（司書メモリ）")}</div>
+                            <div className="decision-log-box">
+                              <div className="small">{activeRemoteChat.threadSummary}</div>
+                            </div>
+                          </>
+                        )}
                         <div className="info-sec">{t("確定事項（Decision Log）")}</div>
                         <div className="decision-log-box">
                           {(activeRemoteChat.decisionLog ?? []).length === 0 ? (
-                            <div className="dim small">{t("[[decision]] への回答や Conductor の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
+                            <div className="dim small">{t("[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
                           ) : (
                             <ol className="decision-log-list">
                               {(activeRemoteChat.decisionLog ?? []).map((item, idx) => (
@@ -1647,10 +1661,68 @@ export function RightPane({
                     )}
                     {!activeChat.dmAgent && (
                       <>
+                        <div className="info-sec">{t("スレッド要約（司書メモリ）")}</div>
+                        <div className="decision-log-box">
+                          {editingSummary ? (
+                            <div className="decision-log-edit">
+                              <input
+                                value={summaryDraft}
+                                onChange={(e) => setSummaryDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    onUpdateThreadSummary(activeChat.id, summaryDraft);
+                                    setEditingSummary(false);
+                                  } else if (e.key === "Escape") {
+                                    setEditingSummary(false);
+                                  }
+                                }}
+                                autoFocus
+                              />
+                              <button
+                                className="mini"
+                                onClick={() => {
+                                  onUpdateThreadSummary(activeChat.id, summaryDraft);
+                                  setEditingSummary(false);
+                                }}
+                              >{t("保存")}</button>
+                              <button className="mini" onClick={() => setEditingSummary(false)}>{t("キャンセル")}</button>
+                            </div>
+                          ) : activeChat.threadSummary ? (
+                            <div className="decision-log-row">
+                              <span className="decision-log-text">{activeChat.threadSummary}</span>
+                              <span className="decision-log-actions">
+                                <button
+                                  className="mini"
+                                  onClick={() => {
+                                    setSummaryDraft(activeChat.threadSummary ?? "");
+                                    setEditingSummary(true);
+                                  }}
+                                >{t("編集")}</button>
+                                <button
+                                  className="mini"
+                                  onClick={() => onUpdateThreadSummary(activeChat.id, "")}
+                                >{t("クリア")}</button>
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="decision-log-row">
+                              <span className="dim small">{t("Observer（司書）の [[summary:...]] で自動更新されます。手動で編集することもできます。")}</span>
+                              <span className="decision-log-actions">
+                                <button
+                                  className="mini"
+                                  onClick={() => {
+                                    setSummaryDraft("");
+                                    setEditingSummary(true);
+                                  }}
+                                >{t("編集")}</button>
+                              </span>
+                            </div>
+                          )}
+                        </div>
                         <div className="info-sec">{t("確定事項（Decision Log）")}</div>
                         <div className="decision-log-box">
                           {(activeChat.decisionLog ?? []).length === 0 ? (
-                            <div className="dim small">{t("[[decision]] への回答や Conductor の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
+                            <div className="dim small">{t("[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
                           ) : (
                             <ol className="decision-log-list">
                               {(activeChat.decisionLog ?? []).map((item, idx) => (

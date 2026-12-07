@@ -105,6 +105,7 @@ export interface PeerChat {
   status: { k: string; d?: string };
   busyAgents: string[];
   decisionLog?: string[];
+  threadSummary?: string;
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   lastMessage?: { text: string; ts: number; agentId?: string | null };
 }

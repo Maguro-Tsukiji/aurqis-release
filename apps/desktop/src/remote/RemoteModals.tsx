@@ -435,7 +435,7 @@ export function RemoteParticipantsModal({
         </p>
         {picked.length >= 2 && (
           <p className="dim small">
-            {t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}
+            {t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}
           </p>
         )}
         {agents.map((a) => {
