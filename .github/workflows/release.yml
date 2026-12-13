@@ -7,7 +7,7 @@ name: Release
 # Also set the matching public key in apps/desktop/src-tauri/tauri.conf.json (`plugins.updater.pubkey`).
 #
 # Native browser-pane (underlay) runtime archives are fetched from the
-# `underlay-sdk-v1.0.0` pre-release tag so tag pushes (`v*`) ship macOS arm64
+# `underlay-sdk-v1.0.1` pre-release tag so tag pushes (`v*`) ship macOS arm64
 # and Windows x64 builds with the built-in browser pane enabled out of the box.
 
 on:
@@ -33,7 +33,7 @@ jobs:
             args: '--config src-tauri/tauri.release.conf.json'
           - platform: windows-latest
             underlay_asset: aurqis-underlay-windows-x64-1.0.0.zip
-            underlay_sha256: c3978f687f4979defb018eca7e3fc117734249439d85e91886045b0521758394
+            underlay_sha256: d137d15c5d9b41a322af6566e23e1bca79b29c13c20b873703c914de80d88cb3
             args: '--config src-tauri/tauri.release.conf.json --config src-tauri/tauri.underlay-windows.conf.json'
 
     runs-on: ${{ matrix.platform }}
@@ -94,8 +94,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p apps/desktop/vendor
-          if ! gh release download underlay-sdk-v1.0.0 --repo "${{ github.repository }}" --pattern "${{ matrix.underlay_asset }}" --dir apps/desktop/vendor --clobber; then
-            gh release download underlay-sdk-v1.0.0 --repo "Maguro-Tsukiji/AURQIS" --pattern "${{ matrix.underlay_asset }}" --dir apps/desktop/vendor --clobber
+          if ! gh release download underlay-sdk-v1.0.1 --repo "${{ github.repository }}" --pattern "${{ matrix.underlay_asset }}" --dir apps/desktop/vendor --clobber; then
+            gh release download underlay-sdk-v1.0.1 --repo "Maguro-Tsukiji/AURQIS" --pattern "${{ matrix.underlay_asset }}" --dir apps/desktop/vendor --clobber
           fi
           echo "${{ matrix.underlay_sha256 }}  apps/desktop/vendor/${{ matrix.underlay_asset }}" | shasum -a 256 -c -
           python3 apps/desktop/src-tauri/underlay-macos/stage.py
@@ -114,15 +114,15 @@ jobs:
           $destDir = 'apps/desktop/vendor'
           $destFile = Join-Path $destDir $asset
           if ('${{ github.repository }}' -eq 'Maguro-Tsukiji/AURQIS') {
-            gh release download underlay-sdk-v1.0.0 --repo 'Maguro-Tsukiji/AURQIS' --pattern $asset --dir $destDir --clobber
+            gh release download underlay-sdk-v1.0.1 --repo 'Maguro-Tsukiji/AURQIS' --pattern $asset --dir $destDir --clobber
           } else {
             try {
-              gh release download underlay-sdk-v1.0.0 --repo '${{ github.repository }}' --pattern $asset --dir $destDir --clobber
+              gh release download underlay-sdk-v1.0.1 --repo '${{ github.repository }}' --pattern $asset --dir $destDir --clobber
             } catch {
               $LASTEXITCODE = 1
             }
             if ($LASTEXITCODE -ne 0) {
-              gh release download underlay-sdk-v1.0.0 --repo 'Maguro-Tsukiji/AURQIS' --pattern $asset --dir $destDir --clobber
+              gh release download underlay-sdk-v1.0.1 --repo 'Maguro-Tsukiji/AURQIS' --pattern $asset --dir $destDir --clobber
             }
           }
           if ($LASTEXITCODE -ne 0) { throw "Failed to download $asset" }
@@ -149,6 +149,6 @@ jobs:
           tagName: v__VERSION__
           releaseName: AURQIS v__VERSION__
           releaseBody: 'See the assets to download and install this version.'
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
