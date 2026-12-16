@@ -10,6 +10,7 @@ use crate::secrets::{
     PeerHostStore,
 };
 use crate::peer_rpc::{self, PeerRpcCommand, PeerRpcHandler};
+use crate::push::{PushError, PushTarget};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -174,6 +175,7 @@ impl PeerHostInner {
                         "pairedAt": rec.paired_at,
                         "lastSeen": rec.last_seen,
                         "online": online,
+                        "push": rec.push.is_some(),
                     })
                 })
                 .collect(),
@@ -740,6 +742,35 @@ impl PeerHostState {
         Ok(status)
     }
 
+    /// Sends to every paired phone that asked for this kind of notice. Blocking.
+    fn notify_devices(&self, kind: &str, message: Value) {
+        let targets: Vec<(String, PushTarget)> = {
+            let inner = self.inner.lock().unwrap();
+            if !inner.running {
+                return;
+            }
+            let clients = inner.load_store().clients;
+            clients
+                .into_iter()
+                .filter_map(|(id, rec)| rec.push.map(|target| (id, target)))
+                .filter(|(_, target)| match kind {
+                    "waiting" => target.waiting,
+                    "finished" => target.finished,
+                    _ => false,
+                })
+                .collect()
+        };
+        let mut message = message;
+        message["hostId"] = json!(self.inner.lock().unwrap().ensure_host_id());
+        for (device_id, target) in targets {
+            match target.send(&message) {
+                Ok(()) => {}
+                Err(PushError::Gone) => forget_push(&self.inner, &device_id, &target),
+                Err(PushError::Failed(reason)) => eprintln!("[push] {reason}"),
+            }
+        }
+    }
+
     pub fn push_summary(&self, summary: Value) -> Result<(), String> {
         let frame = json!({
             "type": "state.summary",
@@ -839,6 +870,76 @@ impl PeerHostState {
         }
         Ok(())
     }
+}
+
+fn save_push(
+    inner: &Arc<Mutex<PeerHostInner>>,
+    device_id: &str,
+    target: Option<PushTarget>,
+) -> Result<(), String> {
+    if let Some(target) = &target {
+        target.validate().map_err(push_error_text)?;
+    }
+    let guard = inner.lock().unwrap();
+    let mut store = guard.load_store();
+    let Some(client) = store.clients.get_mut(device_id) else {
+        return Err("ペアリングが見つかりません".into());
+    };
+    if client.push == target {
+        return Ok(());
+    }
+    client.push = target;
+    save_peer_host_store(&guard.store_path, &store)
+}
+
+/// Drops an expired subscription unless the phone has replaced it meanwhile.
+fn forget_push(inner: &Arc<Mutex<PeerHostInner>>, device_id: &str, expired: &PushTarget) {
+    let guard = inner.lock().unwrap();
+    let mut store = guard.load_store();
+    if let Some(client) = store.clients.get_mut(device_id) {
+        if client.push.as_ref() == Some(expired) {
+            client.push = None;
+            let _ = save_peer_host_store(&guard.store_path, &store);
+        }
+    }
+}
+
+fn push_error_text(error: PushError) -> String {
+    match error {
+        PushError::Gone => "この端末の通知登録は期限切れです。通知を入れ直してください".into(),
+        PushError::Failed(reason) => reason,
+    }
+}
+
+/// Stores the subscription a phone sent.
+fn register_push(
+    inner: &Arc<Mutex<PeerHostInner>>,
+    device_id: &str,
+    frame: &Value,
+) -> Result<PushTarget, String> {
+    let target: PushTarget = serde_json::from_value(frame["target"].clone())
+        .map_err(|_| "通知の登録内容が正しくありません".to_string())?;
+    save_push(inner, device_id, Some(target.clone()))?;
+    Ok(target)
+}
+
+/// A first notice, so the phone can tell whether delivery works. Blocking.
+fn send_push_test(
+    inner: &Arc<Mutex<PeerHostInner>>,
+    device_id: &str,
+    target: &PushTarget,
+    text: &str,
+) -> Result<(), String> {
+    let title = inner.lock().unwrap().host_name.clone();
+    let body = text.chars().take(200).collect::<String>();
+    target
+        .send(&json!({ "title": title, "body": body }))
+        .map_err(|error| {
+            if error == PushError::Gone {
+                forget_push(inner, device_id, target);
+            }
+            push_error_text(error)
+        })
 }
 
 fn drain_matching_connections(
@@ -1052,6 +1153,7 @@ fn issue_paired_device(
                 token_hash,
                 paired_at: now,
                 last_seen: now,
+                push: None,
             },
         );
         save_peer_host_store(&guard.store_path, &store)?;
@@ -1480,6 +1582,28 @@ async fn handle_connection(
                                 }
                             }
                             "pong" => {}
+                            "push.subscribe" => {
+                                let saved = register_push(&inner, &device_id, &frame);
+                                let host = PeerHostState { inner: inner.clone() };
+                                let (conn_id, device_id) = (conn_id.clone(), device_id.clone());
+                                tokio::task::spawn_blocking(move || {
+                                    let test = frame["test"] == true;
+                                    let result = saved.and_then(|target| {
+                                        if !test { return Ok(()) }
+                                        let text = frame["testText"].as_str().unwrap_or("");
+                                        send_push_test(&host.inner, &device_id, &target, text)
+                                    });
+                                    let _ = host.send_reply(&conn_id, json!({
+                                        "type": "push.result",
+                                        "ok": result.is_ok(),
+                                        "test": test,
+                                        "error": result.err(),
+                                    }));
+                                });
+                            }
+                            "push.unsubscribe" => {
+                                let _ = save_push(&inner, &device_id, None);
+                            }
                             "sync" => {
                                 let (cached_summary, cached_avatars) = {
                                     let guard = inner.lock().unwrap();
@@ -1709,6 +1833,29 @@ pub fn peer_host_send_reply(
     state.send_reply(&conn_id, frame)
 }
 
+/// Tells paired phones about a card or a finished thread, unless the user is
+/// looking at this window already.
+#[tauri::command]
+pub async fn peer_host_notify_devices(
+    app: AppHandle,
+    state: State<'_, PeerHostState>,
+    kind: String,
+    chat_id: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if app.webview_windows().values().any(crate::in_front) {
+        return Ok(());
+    }
+    let clip = |text: &str, max: usize| text.chars().take(max).collect::<String>();
+    let message = json!({ "title": clip(&title, 80), "body": clip(&body, 240), "chatId": chat_id });
+    let host = state.inner().clone();
+    tokio::task::spawn_blocking(move || host.notify_devices(&kind, message))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1791,6 +1938,59 @@ mod tests {
         assert_eq!(host.status()["pairInfo"]["wssUrl"], Value::Null);
 
         host.stop().await.expect("stop host");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn phone_push_subscription_is_checked_stored_and_removed() {
+        let (dir, store) = make_temp_store("push");
+        let host = PeerHostState::new_for_test(store.clone(), "/tmp/root".to_string(), noop_sink());
+        let status = host.start_with_sink("loopback", 0, None, noop_sink()).await.unwrap();
+        let port = status["port"].as_u64().unwrap();
+        let code = host.pair_create().unwrap()["code"].as_str().unwrap().to_string();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap();
+        let send = |v: Value| Message::Text(v.to_string().into());
+        ws.send(send(json!({ "type": "auth", "role": "pair", "code": code, "deviceName": "Phone" }))).await.unwrap();
+
+        async fn until<S>(ws: &mut S, kind: &str) -> Value
+        where S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(Ok(Message::Text(raw))) = ws.next().await {
+                        let frame: Value = serde_json::from_str(&raw).unwrap();
+                        if frame["type"] == kind { return frame }
+                    }
+                }
+            }).await.unwrap_or_else(|_| panic!("no {kind}"))
+        }
+        until(&mut ws, "auth-ok").await;
+
+        let bad = crate::push::tests::target("https://192.168.1.1/admin");
+        ws.send(send(json!({ "type": "push.subscribe", "target": bad }))).await.unwrap();
+        assert_eq!(until(&mut ws, "push.result").await["ok"], false);
+        assert_eq!(host.status()["devices"][0]["push"], false);
+
+        let good = crate::push::tests::target("https://web.push.apple.com/x");
+        ws.send(send(json!({ "type": "push.subscribe", "target": good }))).await.unwrap();
+        assert_eq!(until(&mut ws, "push.result").await["ok"], true);
+        assert_eq!(host.status()["devices"][0]["push"], true);
+        let device_id = host.status()["devices"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(load_peer_host_store(&store).clients[&device_id].push, Some(good.clone()));
+
+        // A late "expired" answer for an older subscription must not remove the new one.
+        forget_push(&host.inner, &device_id, &bad);
+        assert_eq!(host.status()["devices"][0]["push"], true);
+        forget_push(&host.inner, &device_id, &good);
+        assert_eq!(host.status()["devices"][0]["push"], false);
+
+        ws.send(send(json!({ "type": "push.subscribe", "target": good }))).await.unwrap();
+        until(&mut ws, "push.result").await;
+        ws.send(send(json!({ "type": "push.unsubscribe" }))).await.unwrap();
+        ws.send(send(json!({ "type": "ping", "ts": 1 }))).await.unwrap();
+        until(&mut ws, "pong").await;
+        assert_eq!(host.status()["devices"][0]["push"], false);
+
+        host.stop().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

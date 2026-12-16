@@ -1,3 +1,4 @@
+import { tf } from "../i18n";
 import React, { useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resolveTurnSendOverrides } from "../approval-policy";
@@ -183,7 +184,7 @@ export function useDeliveryEngine({
               setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
                 ? {
                     ...prev,
-                    messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(agentId)} の exec=allow はホストの確認条件を満たさないため、このターンは承認つき（on-request）で送信しました`, ts: Date.now() }],
+                    messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} の exec=allow はホストの確認条件を満たさないため、このターンは承認つき（on-request）で送信しました", { name: agentName(agentId) }), ts: Date.now() }],
                   }
                 : prev));
             }
@@ -240,7 +241,7 @@ export function useDeliveryEngine({
         setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
           ? {
               ...prev,
-              messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(agentId)} のセッションは再起動で失われていたため、新しく作り直しました（前回の文脈は引き継がれません）`, ts: Date.now() }],
+              messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} のセッションは再起動で失われていたため、新しく作り直しました（前回の文脈は引き継がれません）", { name: agentName(agentId) }), ts: Date.now() }],
             }
           : prev));
         sid = undefined;
@@ -272,7 +273,7 @@ export function useDeliveryEngine({
         setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
           ? {
               ...prev,
-              messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(agentId)} の exec=allow はホストの確認条件を満たさないため、このセッションは承認つき（on-request）で作成しました`, ts: Date.now() }],
+              messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} の exec=allow はホストの確認条件を満たさないため、このセッションは承認つき（on-request）で作成しました", { name: agentName(agentId) }), ts: Date.now() }],
             }
           : prev));
       }
@@ -649,7 +650,7 @@ export function useDeliveryEngine({
         if (/already pending/i.test(String(err))) { nlog("notify.already_pending", { chat: chat.id, agent: agentId }); return; }
         nlog("notify.error", { chat: chat.id, agent: agentId, err: String(err) });
         setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
-          ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(agentId)} への通知エラー: ${String(err)}`, ts: Date.now() }] }
+          ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} への通知エラー: {error}", { name: agentName(agentId), error: String(err) }), ts: Date.now() }] }
           : prev));
       }
     })();
@@ -770,13 +771,13 @@ export function useDeliveryEngine({
         judged.forEach((a, i) => {
           const p = answers[`q${i}`]?.noul;
           if (p === undefined || p >= GATE_THRESHOLD) { nlog("gate.pass", { chat: chat.id, agent: a, p: p ?? null }); notifyAgent(chat, a, extra, { note: opts?.note }); }
-          else { nlog("gate.skip", { chat: chat.id, agent: a, p }); gateRecord(chat, a, `${manifest.name}: ${agentName(a)} への通知をスキップ（返信すべき確率 ${p.toFixed(2)}）`); if (extra) { addSeenMark(extra.id, a); commitSeenCursorForAgent(chat.id, a, extra); } }
+          else { nlog("gate.skip", { chat: chat.id, agent: a, p }); gateRecord(chat, a, tf("{v}: {name} への通知をスキップ（返信すべき確率 {v2}）", { v: manifest.name, name: agentName(a), v2: p.toFixed(2) })); if (extra) { addSeenMark(extra.id, a); commitSeenCursorForAgent(chat.id, a, extra); } }
         });
       } catch (err) {
         if (!stateRef.current.chats.some((c) => c.id === chat.id)) return;
         nlog("gate.error", { chat: chat.id, judged, err: String(err) });
         for (const a of judged) notifyAgent(chat, a, extra, { note: opts?.note });
-        gateRecord(chat, manifest.id, `${manifest.name}: 判定に失敗したため全員に通知しました（${String(err)}）`);
+        gateRecord(chat, manifest.id, tf("{v}: 判定に失敗したため全員に通知しました（{error}）", { v: manifest.name, error: String(err) }));
       }
     })();
   };
@@ -851,7 +852,7 @@ export function useDeliveryEngine({
         busyRef.current = { ...busyRef.current, [key]: false };
         setBusy((prev) => ({ ...prev, [key]: false }));
         setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
-          ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(agentId)} への送信エラー: ${String(err)}`, ts: Date.now() }] }
+          ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} への送信エラー: {error}", { name: agentName(agentId), error: String(err) }), ts: Date.now() }] }
           : prev));
       }
     })();

@@ -307,4 +307,63 @@ mod settings_reflection_tests {
         rejected.shutdown();
         fresh_proc.shutdown();
     }
+
+    #[test]
+    fn an_acp_agent_is_run_by_the_bundled_adapter() {
+        let agent = |acp| CustomAgent {
+            id: "gemini".into(), name: "Gemini CLI".into(), command: "gemini".into(), args: vec!["--acp".into()], acp,
+        };
+        let def = agent(true).into_def("/app");
+        assert_eq!(def.command, "python");
+        assert!(def.args[0].ends_with("main.py"));
+        assert_eq!(def.args[1..], ["--agent-id", "gemini", "--agent-name", "Gemini CLI", "--acp-args=[\"--acp\"]", "--cli", "gemini"]);
+        assert!(def.cli_selectable);
+        let plain = agent(false).into_def("/app");
+        assert_eq!((plain.command.as_str(), plain.args.as_slice()), ("gemini", &["--acp".to_string()][..]));
+        // agents.json written before ACP support has no "acp" field.
+        let old: CustomAgent = serde_json::from_str(r#"{"id":"x","name":"X","command":"x","args":[]}"#).unwrap();
+        assert!(!old.acp);
+    }
+
+    #[test]
+    fn adapter_launch_args_appends_cli_only_when_selectable_and_set() {
+        let base = vec!["adapters/claude-code/src/main.mjs".to_string()];
+        assert_eq!(
+            adapter_launch_args(&base, true, Some("C:\\tools\\claude.exe")),
+            vec![
+                "adapters/claude-code/src/main.mjs".to_string(),
+                "--cli".to_string(),
+                "C:\\tools\\claude.exe".to_string(),
+            ]
+        );
+        assert_eq!(
+            adapter_launch_args(&base, true, Some("  C:\\tools\\claude.exe  ")),
+            vec![
+                "adapters/claude-code/src/main.mjs".to_string(),
+                "--cli".to_string(),
+                "C:\\tools\\claude.exe".to_string(),
+            ]
+        );
+        assert_eq!(adapter_launch_args(&base, true, Some("   ")), base);
+        assert_eq!(adapter_launch_args(&base, true, None), base);
+        assert_eq!(adapter_launch_args(&base, false, Some("C:\\tools\\claude.exe")), base);
+    }
+
+    #[test]
+    fn adapter_settings_cli_path_is_backward_compatible() {
+        let legacy: AdapterSettings = serde_json::from_str(r#"{"pluginsEnabled":true,"disabledPlugins":["p1"]}"#).unwrap();
+        assert!(legacy.plugins_enabled);
+        assert_eq!(legacy.disabled_plugins, vec!["p1".to_string()]);
+        assert_eq!(legacy.cli_path, None);
+
+        let with_cli = AdapterSettings {
+            plugins_enabled: false,
+            disabled_plugins: vec![],
+            cli_path: Some("/custom/bin/codex".to_string()),
+        };
+        let encoded = serde_json::to_string(&with_cli).unwrap();
+        assert!(encoded.contains("\"cliPath\":\"/custom/bin/codex\""));
+        let decoded: AdapterSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.cli_path.as_deref(), Some("/custom/bin/codex"));
+    }
 }

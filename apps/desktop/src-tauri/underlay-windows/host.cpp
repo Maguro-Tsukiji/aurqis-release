@@ -2,6 +2,7 @@
 #include <CompositionHost.h>
 #include <objbase.h>
 #include "cef_title.h"
+#include "cef_devtools.h"
 
 namespace host = underlay::windows;
 namespace {
@@ -57,11 +58,15 @@ LRESULT CALLBACK paneProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     }
     if (message == WM_TIMER && w == pumpTimer && ready) {
         // Only the app owns the write end. EOF also closes an orphaned worker.
+        HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD available = 0;
         if (!stopping && (FAILED(workerError) ||
-            !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr))) {
+            !PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr))) {
             stopping = true;
+            closeDevTools();
             host::BeginShutdown();
         }
+        if (!stopping && available) pollDevToolsCalls(input, available);
         host::Pump();
         auto now = GetTickCount64();
         if (!stopping && now >= nextTitleCheck) {
@@ -141,9 +146,11 @@ extern "C" void aurqis_pane_release_job(HANDLE job) { CloseHandle(job); }
 // The v1 SDK owns one CEF instance, one composition controller and one keyboard
 // hook per process. Run its message loop only in this tab's worker.
 extern "C" int aurqis_pane_worker(HWND parent, DWORD parentPid, const wchar_t* page,
-                                      TitleCallback report, void* context) {
+                                      TitleCallback report, DevToolsCallback reply, void* context) {
     titleChanged = report;
     titleContext = context;
+    devToolsResult = reply;
+    devToolsContext = context;
     DWORD owner = 0;
     wchar_t nameCheck[64]{};
     if (!GetWindowThreadProcessId(parent, &owner) || owner != parentPid ||

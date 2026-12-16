@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { buildSpawnSpec, inspectCli } from './cli_locate.mjs';
 
 export const PROTOCOL_VERSION = '1';
 export const ADAPTER_VERSION = '1.0.0';
@@ -343,13 +344,15 @@ export class ClaudeCodeAdapter extends EventEmitter {
       limits: { approvalTimeoutSec: this.approvalTimeoutSec, execConfinement: 'none' },
       // Installed user plugins (the Settings per-plugin list reads this).
       plugins: this.installedPlugins().map((p) => ({ id: p.key, name: p.key.split('@')[0] })),
+      cli: inspectCli(this.cli),
     };
   }
 
   runShort(args, { input = null, timeoutMs = 60000 } = {}) {
     return new Promise((resolve) => {
       let child;
-      try { child = spawn(this.cli, args, { env: this.childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      const spec = buildSpawnSpec(this.cli, args);
+      try { child = spawn(spec.command, spec.args, { env: this.childEnv(), windowsHide: true, shell: spec.shell, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch (e) { resolve({ spawnError: e.code || 'spawn' }); return; }
       let out = '', err = '';
       const timer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs);
@@ -565,7 +568,8 @@ export class ClaudeCodeAdapter extends EventEmitter {
     const launchSpec = this.computeLaunchSpec(s);
     const { args, firstMessagePrefix } = this.buildArgs(sessionId, { resume, projectMemory });
     this.stats.spawns++;
-    const child = spawn(this.cli, args, { cwd: s.cwd, env: this.childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const spec = buildSpawnSpec(this.cli, args);
+    const child = spawn(spec.command, spec.args, { cwd: s.cwd, env: this.childEnv(), windowsHide: true, shell: spec.shell, stdio: ['pipe', 'pipe', 'pipe'] });
     let resolveExit;
     const exitPromise = new Promise((res) => { resolveExit = res; });
     const rt = { child, buf: '', deltaBuf: '', turn: null, startedThisProcess: false, suppressStarted: !!suppressStarted, exited: false, stopping: false, resumed: resume, firstMessagePrefix, projectMemory, launchSpec, exitPromise, pendingTools: new Map(), syntheticText: '', tasks: new Map(), pendingWake: [], wakeTimer: null, lastTerminalAt: 0 };

@@ -56,6 +56,12 @@ export function observeChatScroll(viewport: HTMLElement, content: HTMLElement, o
       lastTop = viewport.scrollTop;
       viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
     },
+    reveal(element: HTMLElement) {
+      // Release the tail first, or a resize in the same frame would undo the jump.
+      setFollowing(false);
+      element.scrollIntoView({ block: "center" });
+      lastTop = viewport.scrollTop;
+    },
     disconnect() {
       observer.disconnect();
       viewport.removeEventListener("scroll", onScroll);

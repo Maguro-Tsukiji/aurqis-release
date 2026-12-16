@@ -359,7 +359,9 @@ export function GitReviewWorkspace({ cwd, online, peerId, messages, refreshKey, 
     {mode === "uncommitted" && snap?.canCommit === false && <p>{t("コミットするには共有されたリポジトリルートを選択してください")}</p>}
     {mode === "uncommitted" && snap && snap.canCommit !== false && <ReviewCommitForm
       staged={staged} busy={busy} revision={snap.revision} resetSeq={commitResetSeq} onCommit={runAction} />}
-    {result?.key === key && (result.error || result.warning) && <p role="alert">{result.error || result.warning}</p>}
+    {result?.key === key && (/not a git repository/i.test(result.error ?? "")
+      ? <p className="dim">{t("このフォルダは Git リポジトリではないため、差分を表示できません。")}</p>
+      : (result.error || result.warning) && <p role="alert">{result.error || result.warning}</p>)}
     {!snap && result?.key !== key && <p>{t("読み込み中…")}</p>}
     {snap && !files.length && <p className="dim">{t("（差分なし）")}</p>}
     {groups.map(({ key: groupKey, origin, section, entries }) => (

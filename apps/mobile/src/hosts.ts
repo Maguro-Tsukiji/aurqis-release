@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 /* Multi-host Tailnet direct WebSocket manager for AURQIS Mobile PWA.
    Each enabled SavedHost maintains an independent concurrent WebSocket
    connection to its desktop's peer_host server (directly or via Tailscale
@@ -105,7 +106,6 @@ export interface PeerChat {
   status: { k: string; d?: string };
   busyAgents: string[];
   decisionLog?: string[];
-  threadSummary?: string;
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   lastMessage?: { text: string; ts: number; agentId?: string | null };
 }
@@ -253,7 +253,7 @@ export function isMixedContentWs(wsUrl: string): boolean {
 }
 
 export function mixedContentWarningMessage(): string {
-  return "現在このページは HTTPS で開かれているため、暗号化されていない ws:// には接続できません。デスクトップの「設定 → 共有とリモート」で Tailscale Serve（HTTPS / wss://）を有効にし、wss:// の URL を使用してください。";
+  return tr("現在このページは HTTPS で開かれているため、暗号化されていない ws:// には接続できません。デスクトップの「設定 → 共有とリモート」で Tailscale Serve（HTTPS / wss://）を有効にし、wss:// の URL を使用してください。");
 }
 
 function makeHostId(): string {
@@ -326,7 +326,7 @@ export function parsePairInput(raw: string): ParsedPairInput {
             code: rawC || null,
             name: rawN || null,
             mixedContent: false,
-            error: "リンク内の接続先 URL を認識できませんでした",
+            error: tr("リンク内の接続先 URL を認識できませんでした"),
           };
         }
         return {
@@ -368,7 +368,7 @@ export function parsePairInput(raw: string): ParsedPairInput {
       code,
       name,
       mixedContent: false,
-      error: "有効な接続先 URL（例: wss://mac.tail.ts.net/ws）を入力してください",
+      error: tr("有効な接続先 URL（例: wss://mac.tail.ts.net/ws）を入力してください"),
     };
   }
   return {
@@ -421,7 +421,7 @@ export function loadSavedHosts(): SavedHost[] {
         wsUrl,
         deviceId,
         token,
-        deviceName: typeof r.deviceName === "string" && r.deviceName.trim() ? r.deviceName.trim() : "スマホ",
+        deviceName: typeof r.deviceName === "string" && r.deviceName.trim() ? r.deviceName.trim() : tr("スマホ"),
         ...(typeof r.hostId === "string" && r.hostId.trim() ? { hostId: r.hostId.trim() } : {}),
         ...(typeof r.os === "string" && r.os.trim() ? { os: r.os.trim() } : {}),
         enabled: r.enabled !== false,
@@ -460,7 +460,7 @@ export function fallbackNameFromUrl(wsUrl: string): string {
     const u = new URL(wsUrl);
     return u.hostname.replace(/\.ts\.net$/i, "") || u.hostname;
   } catch {
-    return "デスクトップ";
+    return tr("デスクトップ");
   }
 }
 
@@ -484,12 +484,12 @@ export function createEmptyRuntime(status: HostConnStatus = "offline"): HostRunt
 
 export function hostStatusLabel(status: HostConnStatus): string {
   switch (status) {
-    case "online": return "接続中";
-    case "connecting": return "接続中…";
-    case "offline": return "オフライン";
-    case "kicked": return "切断";
-    case "auth-error": return "認証エラー";
-    case "disabled": return "無効";
+    case "online": return tr("接続中");
+    case "connecting": return tr("接続中…");
+    case "offline": return tr("オフライン");
+    case "kicked": return tr("切断");
+    case "auth-error": return tr("認証エラー");
+    case "disabled": return tr("無効");
   }
 }
 
@@ -513,11 +513,20 @@ export interface MultiHostSnapshot {
   runtimes: Record<string, HostRuntime>;
 }
 
+export interface PushResultEvent {
+  hostId: string;
+  ok: boolean;
+  test: boolean;
+  error?: string;
+}
+
 export class MultiHostManager {
   private hosts: SavedHost[];
   private runtimes: Record<string, HostRuntime> = {};
   private conns = new Map<string, ManagedConn>();
   private listeners = new Set<() => void>();
+  private pushResultListeners = new Set<(ev: PushResultEvent) => void>();
+  private authedListeners = new Set<(hostId: string) => void>();
   private chatCreatedListeners = new Set<(ev: ChatCreatedEvent) => void>();
   private activeChat: HostSelection | null = null;
   private snapshot: MultiHostSnapshot;
@@ -547,6 +556,16 @@ export class MultiHostManager {
   onChatCreated = (fn: (ev: ChatCreatedEvent) => void): (() => void) => {
     this.chatCreatedListeners.add(fn);
     return () => { this.chatCreatedListeners.delete(fn); };
+  };
+
+  onPushResult = (fn: (ev: PushResultEvent) => void): (() => void) => {
+    this.pushResultListeners.add(fn);
+    return () => { this.pushResultListeners.delete(fn); };
+  };
+
+  onAuthed = (fn: (hostId: string) => void): (() => void) => {
+    this.authedListeners.add(fn);
+    return () => { this.authedListeners.delete(fn); };
   };
 
   private emit(): void {
@@ -682,16 +701,16 @@ export class MultiHostManager {
   }): Promise<SavedHost> {
     const wsUrl = normalizeWsUrl(opts.rawUrl);
     if (!wsUrl) {
-      throw new Error("有効な接続先 URL（例: wss://mac.tail.ts.net/ws）を入力してください");
+      throw new Error(tr("有効な接続先 URL（例: wss://mac.tail.ts.net/ws）を入力してください"));
     }
     if (isMixedContentWs(wsUrl)) {
       throw new Error(mixedContentWarningMessage());
     }
     const pin = opts.code.replace(/\D/g, "");
     if (!/^\d{6}$/.test(pin)) {
-      throw new Error("6桁のペアリングコードを入力してください");
+      throw new Error(tr("6桁のペアリングコードを入力してください"));
     }
-    const devName = opts.deviceName.trim() || "スマホ";
+    const devName = opts.deviceName.trim() || tr("スマホ");
 
     const authOk = await new Promise<{
       deviceId: string;
@@ -702,7 +721,7 @@ export class MultiHostManager {
       try {
         ws = new WebSocket(wsUrl);
       } catch {
-        reject(new Error("WebSocket を開けませんでした（URL または HTTPS 混在コンテンツ設定を確認してください）"));
+        reject(new Error(tr("WebSocket を開けませんでした（URL または HTTPS 混在コンテンツ設定を確認してください）")));
         return;
       }
 
@@ -717,7 +736,7 @@ export class MultiHostManager {
       };
 
       const timer = window.setTimeout(() => {
-        finish(new Error("接続がタイムアウトしました。デスクトップの起動状態と Tailscale 接続を確認してください。"));
+        finish(new Error(tr("接続がタイムアウトしました。デスクトップの起動状態と Tailscale 接続を確認してください。")));
       }, PAIR_TIMEOUT_MS);
 
       ws.onopen = () => {
@@ -729,7 +748,7 @@ export class MultiHostManager {
             deviceName: devName,
           }));
         } catch {
-          finish(new Error("認証フレームの送信に失敗しました"));
+          finish(new Error(tr("認証フレームの送信に失敗しました")));
         }
       };
 
@@ -742,19 +761,19 @@ export class MultiHostManager {
         } else if (f.type === "auth-error") {
           const reason = typeof f.reason === "string" ? f.reason : "";
           const msg =
-            reason === "wrong code" ? "コードが違います"
-              : reason === "no active pairing code" ? "コードが発行されていないか、期限切れです"
-                : reason || "ペアリングに失敗しました";
+            reason === "wrong code" ? tr("コードが違います")
+              : reason === "no active pairing code" ? tr("コードが発行されていないか、期限切れです")
+                : reason || tr("ペアリングに失敗しました");
           finish(new Error(msg));
         }
       };
 
       ws.onerror = () => {
-        finish(new Error("デスクトップに接続できませんでした。URL・Tailscale・ホストの起動状態を確認してください。"));
+        finish(new Error(tr("デスクトップに接続できませんでした。URL・Tailscale・ホストの起動状態を確認してください。")));
       };
 
       ws.onclose = () => {
-        finish(new Error("ペアリング完了前に接続が閉じられました"));
+        finish(new Error(tr("ペアリング完了前に接続が閉じられました")));
       };
     });
 
@@ -871,7 +890,7 @@ export class MultiHostManager {
       this.updateRuntime(host.id, (prev) => ({
         ...prev,
         status: "offline",
-        error: isMixedContentWs(host.wsUrl) ? mixedContentWarningMessage() : "WebSocket を開けませんでした",
+        error: isMixedContentWs(host.wsUrl) ? mixedContentWarningMessage() : tr("WebSocket を開けませんでした"),
       }));
       if (!isMixedContentWs(host.wsUrl)) {
         this.scheduleReconnect(host, conn);
@@ -956,6 +975,13 @@ export class MultiHostManager {
             ws.send(JSON.stringify({ type: "chat.subscribe", chatId: this.activeChat.chatId }));
           } catch { /* noop */ }
         }
+        for (const fn of this.authedListeners) fn(host.id);
+        return;
+      }
+
+      if (kind === "push.result") {
+        const ev = { hostId: host.id, ok: f.ok === true, test: f.test === true, error: typeof f.error === "string" ? f.error : undefined };
+        for (const fn of this.pushResultListeners) fn(ev);
         return;
       }
 
@@ -963,7 +989,7 @@ export class MultiHostManager {
         conn.stoppedPermanently = true;
         conn.authErrorReason = typeof f.reason === "string" && f.reason.trim()
           ? f.reason.trim()
-          : "認証に失敗しました。再度ペアリングしてください。";
+          : tr("認証に失敗しました。再度ペアリングしてください。");
         this.updateRuntime(host.id, (prev) => ({
           ...prev,
           status: "auth-error",
@@ -981,8 +1007,8 @@ export class MultiHostManager {
           ...prev,
           status: reason === "revoked" ? "auth-error" : "kicked",
           error: reason === "revoked"
-            ? "この端末のペアリングがデスクトップ側で取り消されました。再ペアリングしてください。"
-            : "デスクトップ側から接続が切断されました。",
+            ? tr("この端末のペアリングがデスクトップ側で取り消されました。再ペアリングしてください。")
+            : tr("デスクトップ側から接続が切断されました。"),
         }));
         try { ws.close(); } catch { /* noop */ }
         return;

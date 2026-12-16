@@ -26,6 +26,7 @@ pub(crate) enum PeerRpcCommand {
     GithubListRepos,
     GithubCloneRepo,
     GithubCreatePr,
+    GithubPrFailures,
     ReadProjectMemory,
     WriteProjectMemory,
     AttachmentDataUrl,
@@ -39,6 +40,8 @@ pub(crate) enum PeerRpcCommand {
     TermWrite,
     TermResize,
     TermClose,
+    DecisionSyncExport,
+    DecisionSyncImport,
 }
 
 pub(crate) type PeerRpcHandler = Arc<
@@ -57,6 +60,8 @@ pub(crate) type PeerRpcHandler = Arc<
 pub(crate) struct PeerRpcBackend {
     worktrees: Arc<Mutex<HashMap<String, WorktreeInfo>>>,
     attachments: Option<PathBuf>,
+    decision_creds_path: Option<PathBuf>,
+    on_decision_synced: Option<Arc<dyn Fn(Value) + Send + Sync>>,
 }
 
 impl PeerRpcBackend {
@@ -67,7 +72,19 @@ impl PeerRpcBackend {
         Self {
             worktrees,
             attachments: Some(attachments),
+            decision_creds_path: None,
+            on_decision_synced: None,
         }
+    }
+
+    pub(crate) fn with_decision_sync(
+        mut self,
+        decision_creds_path: PathBuf,
+        on_decision_synced: Option<Arc<dyn Fn(Value) + Send + Sync>>,
+    ) -> Self {
+        self.decision_creds_path = Some(decision_creds_path);
+        self.on_decision_synced = on_decision_synced;
+        self
     }
 
     pub(crate) fn handler(self) -> PeerRpcHandler {
@@ -86,6 +103,21 @@ impl PeerRpcBackend {
     fn worktree(&self, id: &str) -> Option<WorktreeInfo> {
         self.worktrees.lock().unwrap().get(id).cloned()
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DecisionSyncExportArgs {
+    adapter_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DecisionSyncImportArgs {
+    selected_adapter: Option<String>,
+    #[serde(default)]
+    credentials: HashMap<String, HashMap<String, String>>,
+    from_host_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +146,12 @@ struct RepoPrArgs {
     cwd: String,
     #[serde(flatten)]
     pr: PrFields,
+}
+
+#[derive(Deserialize)]
+struct PrNumberArgs {
+    cwd: String,
+    number: u64,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +316,10 @@ impl PeerRpcBackend {
                 }
                 Ok(overview)
             }
+            PeerRpcCommand::GithubPrFailures => {
+                let PrNumberArgs { cwd, number } = parse(args)?;
+                crate::github::github_pr_failures(nonempty_cwd(cwd)?, number).await
+            }
             PeerRpcCommand::GitSync => {
                 let SyncArgs { cwd, action } = parse(args)?;
                 crate::github::git_sync(nonempty_cwd(cwd)?, action).await
@@ -397,6 +439,55 @@ impl PeerRpcBackend {
                     return Err("terminal not found".into());
                 }
                 Ok(Value::Null)
+            }
+            PeerRpcCommand::DecisionSyncExport => {
+                let DecisionSyncExportArgs { adapter_id } = parse(args)?;
+                let path = self
+                    .decision_creds_path
+                    .clone()
+                    .ok_or_else(|| "decision credentials sync is not configured on this host".to_string())?;
+                tokio::task::spawn_blocking(move || {
+                    let _guard = crate::DECISION_STORE_LOCK.lock().unwrap();
+                    let store = crate::secrets::load_decision_cred_store(&path);
+                    Ok(crate::secrets::export_decision_sync_payload(
+                        &store,
+                        adapter_id.as_deref(),
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            PeerRpcCommand::DecisionSyncImport => {
+                let DecisionSyncImportArgs {
+                    selected_adapter,
+                    credentials,
+                    from_host_name,
+                } = parse(args)?;
+                let path = self
+                    .decision_creds_path
+                    .clone()
+                    .ok_or_else(|| "decision credentials sync is not configured on this host".to_string())?;
+                let summary = tokio::task::spawn_blocking(move || {
+                    let _guard = crate::DECISION_STORE_LOCK.lock().unwrap();
+                    crate::secrets::merge_decision_cred_store(
+                        &path,
+                        selected_adapter.as_deref(),
+                        &credentials,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let payload = json!({
+                    "ok": true,
+                    "selectedAdapter": summary.selected_adapter,
+                    "syncedAdapters": summary.synced_adapters,
+                    "syncedKeys": summary.synced_keys,
+                    "fromHostName": from_host_name,
+                });
+                if let Some(cb) = &self.on_decision_synced {
+                    cb(payload.clone());
+                }
+                Ok(payload)
             }
         }
     }

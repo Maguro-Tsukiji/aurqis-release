@@ -798,7 +798,7 @@ export function RemotePeerSection({
                 ) : !summary ? (
                   <div className="remote-peer-note">
                     <span>
-                      {status === "connecting" ? t("接続中…") : t("オフライン")}
+                      {status === "connecting" ? t("接続中…") : status === "online" ? t("読み込み中…") : t("オフライン")}
                     </span>
                     {status !== "connecting" && (
                       <button

@@ -1,13 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  buildQuickOpenEntries, quickOpenShortcut, quickOpenText, searchQuickOpen,
+  buildQuickOpenEntries, quickOpenShortcut, quickOpenText, searchMessages, searchQuickOpen,
   type QuickOpenSource, type QuickOpenTarget,
 } from "./QuickOpenData";
+import type { Msg } from "../types";
 import "./QuickOpen.css";
 
 interface QuickOpenProps extends QuickOpenSource {
   open: boolean;
   blocked?: boolean;
+  messages: Msg[];
   onOpenChange: (open: boolean) => void;
   onSelect: (target: QuickOpenTarget) => void;
 }
@@ -28,8 +30,8 @@ export function QuickOpen({ open, blocked, onOpenChange, ...props }: QuickOpenPr
   return open && !blocked ? <QuickOpenDialog {...props} onClose={() => onOpenChange(false)} /> : null;
 }
 
-function QuickOpenDialog({ lang, chats, projects, localAgentName, peers, remoteStates, canNewThread, onSelect, onClose }:
-  QuickOpenSource & { onSelect: QuickOpenProps["onSelect"]; onClose: () => void }) {
+function QuickOpenDialog({ lang, chats, messages, projects, localAgentName, peers, remoteStates, canNewThread, onSelect, onClose }:
+  QuickOpenSource & { messages: Msg[]; onSelect: QuickOpenProps["onSelect"]; onClose: () => void }) {
   const words = quickOpenText[lang];
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -41,7 +43,13 @@ function QuickOpenDialog({ lang, chats, projects, localAgentName, peers, remoteS
     () => buildQuickOpenEntries({ lang, chats, projects, localAgentName, peers, remoteStates, canNewThread }),
     [lang, chats, projects, localAgentName, peers, remoteStates, canNewThread],
   );
-  const matches = useMemo(() => searchQuickOpen(entries, query), [entries, query]);
+  const named = useMemo(() => searchQuickOpen(entries, query), [entries, query]);
+  const messageQuery = useDeferredValue(query);
+  const posts = useMemo(
+    () => searchMessages(messages, chats, messageQuery, lang, localAgentName),
+    [messages, chats, messageQuery, lang, localAgentName],
+  );
+  const matches = useMemo(() => [...named, ...posts], [named, posts]);
   const activeIndex = selectedKey === null ? 0 : Math.max(0, matches.findIndex((entry) => entry.key === selectedKey));
   const active = matches[activeIndex];
   const activeId = active ? `${id}-result-${activeIndex}` : undefined;

@@ -725,6 +725,7 @@ mod tests {
             vec!["config", "user.name", "Fixture"],
             vec!["config", "user.email", "fixture@example.invalid"],
             vec!["config", "commit.gpgsign", "false"],
+            vec!["config", "core.autocrlf", "false"],
         ] {
             text(path, &args).unwrap();
         }
@@ -745,7 +746,8 @@ mod tests {
     fn review_stage_unstage_literal_paths_and_safe_discard() {
         let tmp = repo();
         let dir = tmp.path().to_str().unwrap();
-        let name = ":(glob)* spaced.txt";
+        // Pathspec magic must be taken literally; Windows forbids ':' and '*' in names.
+        let name = if cfg!(windows) { "[ab] spaced.txt" } else { ":(glob)* spaced.txt" };
         fs::write(tmp.path().join(name), "alpha\n").unwrap();
         fs::write(tmp.path().join("untouched"), "unrelated").unwrap();
         assert!(patch(dir, opts("../outside", Section::Untracked)).is_err());

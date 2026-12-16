@@ -3,6 +3,7 @@ import type { RemotePeerConfig, RemotePeerRuntime, PeerChat, PeerProject } from 
 
 export type QuickOpenTarget =
   | { kind: "chat"; peerId: string | null; chatId: string }
+  | { kind: "message"; chatId: string; messageId: string }
   | { kind: "project"; peerId: string | null; projectId: string }
   | { kind: "action"; action: "newThread" | "settings" | "theme" };
 
@@ -21,24 +22,24 @@ export interface QuickOpenSource {
 
 export const quickOpenText = {
   ja: {
-    title: "クイックオープン", search: "スレッド、プロジェクト、コマンドを検索",
+    title: "クイックオープン", search: "スレッド、会話の内容、プロジェクト、コマンドを検索",
     close: "閉じる", results: "検索結果", empty: "一致する項目がありません",
     local: "このマシン", thread: "スレッド", dm: "DM", project: "プロジェクト",
     action: "コマンド", newThread: "新規スレッド", settings: "設定を開く", theme: "テーマを選択",
     offline: "オフライン", archived: "アーカイブ", untitled: "無題のスレッド",
-    move: "選択", open: "開く",
+    move: "選択", open: "開く", message: "会話",
   },
   en: {
-    title: "Quick open", search: "Search threads, projects, and commands",
+    title: "Quick open", search: "Search threads, messages, projects, and commands",
     close: "Close", results: "Search results", empty: "No matching results",
     local: "This machine", thread: "Thread", dm: "DM", project: "Project",
     action: "Command", newThread: "New thread", settings: "Open settings", theme: "Choose theme",
     offline: "Offline", archived: "Archived", untitled: "Untitled thread",
-    move: "Select", open: "Open",
+    move: "Select", open: "Open", message: "Message",
   },
 };
 
-interface QuickOpenEntry {
+export interface QuickOpenEntry {
   key: string;
   target: QuickOpenTarget;
   title: string;
@@ -119,6 +120,45 @@ export function searchQuickOpen<Entry extends { titleKey: string; searchKey: str
     else other.push(entry);
   }
   return [...exact, ...prefix, ...title, ...other];
+}
+
+type SearchableMessage = { id: string; chatId: string; kind: string; text: string; agentId?: string; streaming?: boolean };
+
+export const MESSAGE_RESULT_LIMIT = 40;
+
+// One line around the first match. Offsets come from the text as written, since
+// NFKC can change its length; a match that only exists after NFKC shows the start.
+function excerpt(text: string, token: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  const at = Math.max(0, line.toLowerCase().indexOf(token));
+  const start = at > 30 ? at - 24 : 0;
+  return `${start ? "…" : ""}${line.slice(start, start + 140)}`;
+}
+
+// Newest first. Separate from buildQuickOpenEntries so posts are only scanned
+// while the user is typing a query of at least two characters.
+export function searchMessages(
+  messages: readonly SearchableMessage[], chats: readonly Chat[], query: string, lang: Lang, localAgentName: (id: string) => string,
+): QuickOpenEntry[] {
+  const text = normalizeSearchText(query);
+  if (text.length < 2) return [];
+  const tokens = text.split(/\s+/);
+  const titles = new Map(chats.map((chat) => [chat.id, chat.title || quickOpenText[lang].untitled]));
+  const found: QuickOpenEntry[] = [];
+  for (let i = messages.length - 1; i >= 0 && found.length < MESSAGE_RESULT_LIMIT; i--) {
+    const m = messages[i];
+    const chatTitle = titles.get(m.chatId);
+    if (chatTitle === undefined || (m.kind !== "user" && m.kind !== "agent") || m.streaming || typeof m.text !== "string") continue;
+    const body = normalizeSearchText(m.text);
+    if (!tokens.every((token) => body.includes(token))) continue;
+    const target: QuickOpenTarget = { kind: "message", chatId: m.chatId, messageId: m.id };
+    const author = m.kind === "agent" && m.agentId ? localAgentName(m.agentId) : "";
+    found.push({
+      key: JSON.stringify(target), target, title: excerpt(m.text, tokens[0]), category: quickOpenText[lang].message,
+      detail: [chatTitle, author].filter(Boolean).join(" · "), titleKey: "", searchKey: "",
+    });
+  }
+  return found;
 }
 
 export function quickOpenShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing" | "keyCode">) {

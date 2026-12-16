@@ -4,8 +4,9 @@ import type { PeerHostConfig, RemotePeerConfig } from "./remote/types";
 import type { DeliveryCursor } from "./delivery-cursor";
 import type { ContextEfficiencyStats } from "./context-efficiency";
 import type { ThreadAgentRole, ThreadReviewEntry } from "./thread-roles";
+import type { Automation } from "./automations";
 
-export type SettingsSection = "general" | "theme" | "account" | "agents" | "plugins" | "remote" | "mcp" | "data" | "about";
+export type SettingsSection = "general" | "theme" | "account" | "agents" | "plugins" | "remote" | "mcp" | "automations" | "data" | "shortcuts" | "about";
 export type UpdaterStatus =
   | "idle"
   | "checking"
@@ -28,7 +29,7 @@ export interface UpdaterSnapshot {
   error: string | null;
 }
 
-export interface AdapterInfo { id: string; name: string; credentials?: { key: string; label: string; secret?: boolean }[]; pluginToggle?: boolean }
+export interface AdapterInfo { id: string; name: string; credentials?: { key: string; label: string; secret?: boolean }[]; pluginToggle?: boolean; cliSelectable?: boolean; custom?: boolean }
 export interface ModelInfo { id: string; label?: string; efforts?: string[]; defaultEffort?: string; isDefault?: boolean }
 export interface DescribeResult {
   adapter?: { id: string; name: string };
@@ -59,8 +60,6 @@ export interface ChatThread {
   participantRoles?: Record<string, ThreadAgentRole>;
   // Rolling summary of owner decisions and pinned thread policies (injected into new sessions).
   decisionLog?: string[];
-  // Rolling thread state summary maintained by Observer (Librarian) or owner (injected into new sessions).
-  threadSummary?: string;
   // Set when an agent emits [[decision]]; cleared when the owner replies (capturing the answer into decisionLog).
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   // Persisted Executor -> Reviewer tracking entries so app restarts do not lose review state.
@@ -79,6 +78,7 @@ export interface GitHubIssue {
   labels: string[]; url: string; updatedAt: string; body: string;
 }
 export interface GitHubOverview {
+  forge?: "gitlab"; // absent for GitHub and from older hosts
   isGitRepo: boolean; branch: string | null; upstream: string | null;
   ahead: number; behind: number; remoteUrl: string | null;
   webUrl: string | null; repoSlug: string | null;
@@ -128,7 +128,7 @@ export interface ResolvedComposerAttachmentPayload {
   dataUrl?: string | null;
 }
 
-export type FixedRightTabKind = "tasks" | "diff" | "usage" | "github" | "activity" | "info" | "project-files" | "artifacts";
+export type FixedRightTabKind = "tasks" | "diff" | "usage" | "github" | "issues" | "activity" | "info" | "project-files" | "artifacts";
 export type BrowserRightTabId = `browser:${string}`;
 export type RightTabKind = FixedRightTabKind | "browser" | BrowserRightTabId | "newtab" | `newtab:${string}` | `file:${string}` | `app:${string}`;
 export interface FileTabState {
@@ -170,6 +170,8 @@ export interface UiState {
   projects: Project[]; chats: ChatThread[]; messages: Msg[];
   activeChatId: string | null; theme: string;
   customTheme?: CustomThemeColors;
+  customCss?: string;
+  customCssOff?: boolean;
   customThemes?: SavedCustomTheme[];
   leftOpen: boolean; rightOpen: boolean; termOpen: boolean;
   leftW: number; rightW: number; termH: number;
@@ -204,9 +206,12 @@ export interface UiState {
   userName?: string; // local user display name (Settings > Account); unset = "ユーザー"
   pastUserNames?: string[]; // names used before; legacy transcripts recorded the name itself, so restore reads posts under any of them as the user's
   lang?: "ja" | "en"; // UI language (Settings > General); unset = ja
+  notifyWaiting?: boolean; // desktop notification when a card waits for the user (unset/true = on)
+  notifyFinished?: boolean; // desktop notification when a thread goes idle (unset/true = on)
   orbitFx?: boolean; // item 98: busy orbit-light effect in the agent side pane (unset/true = on)
   agentsCollapsed?: boolean; // item 104: side-pane agent list collapsed
   decisionAdapter?: string; // selected decision-adapter package id ("" / unset = gate off)
+  syncDecisionToPeers?: boolean; // auto-push decision adapter creds/selection to online Tailnet peers on save
   mobileRelay?: { enabled?: boolean; homeId?: string; relayUrl?: string; mobileWebUrl?: string }; // phone link (Phase 3, pairing); secret lives host-side
   peerHost?: PeerHostConfig; // Tailnet Remote AURQIS Host sharing config (tokens live host-side)
   remotePeers?: RemotePeerConfig[]; // Configured Tailnet remote AURQIS machines (live state stays in memory)
@@ -215,6 +220,7 @@ export interface UiState {
   autoMergeOnConductorComplete?: boolean; // when true, Conductor [[merge]] auto-merges verified worktree into base branch
   autoMergeBranch?: string; // empty/"auto" = auto-detect default branch (origin/HEAD -> main/master), or explicit branch name
   runs?: Record<string, ThreadRun>;
+  automations?: Automation[]; // scheduled prompts (Settings > Automations)
 }
 
 export interface DecisionCredState {
@@ -270,4 +276,5 @@ export interface DescribeLike {
   adapter?: { route?: string; authKind?: string };
   plugins?: { id: string; name: string; configEnabled?: boolean | null }[];
   pluginsNote?: string;
+  cli?: { resolved?: string | null; found?: boolean };
 }

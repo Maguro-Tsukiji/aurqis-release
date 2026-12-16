@@ -1,3 +1,5 @@
+import { isUntitledThread } from "../stored-text";
+import { tf } from "../i18n";
 import { readAppResource } from "../mcp-app-view";
 import { reduceRightTabs } from "../right-tabs";
 import type React from "react";
@@ -191,7 +193,7 @@ export function useMcpBridge({
         const chat = st.chats.find((c) => c.id === chatId);
         if (!chat) throw new Error(`thread not found: ${chatId}`);
         if (chat.archived) throw new Error(`thread is archived: ${chat.id}`);
-        if (chat.dmAgent && st.agentOff?.[chat.dmAgent]) throw new Error(`${nameOf(chat.dmAgent)} は OFF のため送信できません`);
+        if (chat.dmAgent && st.agentOff?.[chat.dmAgent]) throw new Error(tf("{name} は OFF のため送信できません", { name: nameOf(chat.dmAgent) }));
         const targets = targetsFor(chat, text);
         const userMsg: Msg = { id: uid("m"), chatId: chat.id, kind: "user", text, ts: Date.now(), targets };
         const nextUi = commitUi((prev) => {
@@ -199,7 +201,7 @@ export function useMcpBridge({
           if (prev.messages.some((m) => m.id === userMsg.id)) return prev;
           return {
             ...prev,
-            chats: prev.chats.map((c) => (c.id === chat.id && c.title === "新しいスレッド" ? { ...c, title: text.slice(0, 40) } : c)),
+            chats: prev.chats.map((c) => (c.id === chat.id && isUntitledThread(c.title) ? { ...c, title: text.slice(0, 40) } : c)),
             messages: [...prev.messages, userMsg],
           };
         });
@@ -333,7 +335,7 @@ export function useMcpBridge({
           finalizeStrayStreaming(chat.id, sid);
           commitUi((prev) => {
             const errNote = stopError
-              ? `${nameOf(agentId)} のセッション終了に失敗しました: ${stopError}`
+              ? tf("{name} のセッション終了に失敗しました: {error}", { name: nameOf(agentId), error: stopError })
               : null;
             return {
               ...prev,

@@ -1,9 +1,10 @@
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ITheme } from "@xterm/xterm";
-import { currentLang, t } from "../i18n";
+import { currentLang, t, tf } from "../i18n";
 import { confirm } from "../confirm-dialog";
 import { openContextMenu } from "../context-menu";
+import { showToast } from "../toast";
 import { extractPastedFileCandidates, fileBadgeOf, type ComposerAttachment } from "../composer-attachments";
 import { applyHashContextSelection, extractHashContextQuery } from "../context-refs";
 import { searchProjectFiles } from "../project-files";
@@ -24,6 +25,7 @@ import type {
 } from "../types";
 import {
   AGENT_COLORS,
+  IS_WINDOWS,
   buildLinkContextMenuItems,
   busyKey,
   copyImageWithToast,
@@ -141,6 +143,9 @@ export interface ChatPaneProps {
   switchWorkspace: (ws: string) => void;
   activateChat: (chatId: string) => void;
   respondApproval: (m: Msg, decision: string) => Promise<void>;
+  restoreBefore: (m: Msg) => void;
+  pickCheckpoint: (m: Msg, x: number, y: number) => void;
+  forkThread: (m: Msg) => void;
   respondChanges: (
     m: Msg,
     action: "merge" | "discard" | "diff" | "testlog" | "pr",
@@ -254,6 +259,9 @@ export function ChatPane({
   activateChat,
   respondApproval,
   respondChanges,
+  restoreBefore,
+  pickCheckpoint,
+  forkThread,
   worktreeCardAction,
   respondPolicy,
   updatePolicyTask,
@@ -696,7 +704,8 @@ export function ChatPane({
                   <button
                     type="button"
                     className={`pane-btn${ui.termOpen ? " on" : ""}`}
-                    title={ui.termOpen ? t("ターミナルを閉じる") : t("ターミナルを開く")}
+                    title={!terminalScope ? t("スレッドを開くとターミナルを使えます") : ui.termOpen ? t("ターミナルを閉じる") : t("ターミナルを開く")}
+                    disabled={!terminalScope}
                     aria-label={ui.termOpen ? t("ターミナルを閉じる") : t("ターミナルを開く")}
                     aria-pressed={ui.termOpen}
                     onClick={() => setUi((prev) => ({ ...prev, termOpen: !prev.termOpen }))}
@@ -807,8 +816,8 @@ export function ChatPane({
                       ? (activeRemoteRuntime?.summary?.rateLimits?.[`${chatKeyId}:${id}`] ?? remoteAgentList.find((a) => a.id === id)?.rateLimits ?? undefined)
                       : ui.rateLimits?.[`${chatKeyId}:${id}`];
                     const primary = quota?.windows[0];
-                    const quotaTitle = quota ? quota.windows.map((w) => `${winLabel(w.key)}: 残り${Math.round(w.remaining * 100)}%${w.resetsAt ? `（${fmtReset(w.resetsAt)} リセット）` : ""}`).join(" / ") : "";
-                    const tokTitle = ut && total > 0 ? `使用トークン 計${total.toLocaleString()}（入力 ${ut.in.toLocaleString()}・キャッシュ ${ut.cache.toLocaleString()}・出力 ${ut.out.toLocaleString()}）` : "";
+                    const quotaTitle = quota ? quota.windows.map((w) => `${winLabel(w.key)}: ${tf("残り {pct}%", { pct: Math.round(w.remaining * 100) })}${w.resetsAt ? tf("（{time} リセット）", { time: fmtReset(w.resetsAt) }) : ""}`).join(" / ") : "";
+                    const tokTitle = ut && total > 0 ? tf("計 {total}（入力 {in}・キャッシュ {cache}・出力 {out}）", { total: total.toLocaleString(), in: ut.in.toLocaleString(), cache: ut.cache.toLocaleString(), out: ut.out.toLocaleString() }) : "";
                     return (
                       <div key={id} className={`part-row ${st}`} onContextMenu={(e) => onParticipantContextMenu(e, id)}>
                         <span className="part-ava" style={{ "--glow": AGENT_COLORS[id] ?? "#7dd3fc" } as React.CSSProperties}>
@@ -832,7 +841,7 @@ export function ChatPane({
                           )}
                           {me && <div className="part-model">{me}</div>}
                           {primary ? (
-                            <div className={`part-model part-quota ${primary.remaining < 0.2 ? "low" : primary.remaining < 0.4 ? "mid" : ""}`} title={[quotaTitle, tokTitle].filter(Boolean).join(" / ")}>残り {Math.round(primary.remaining * 100)}%</div>
+                            <div className={`part-model part-quota ${primary.remaining < 0.2 ? "low" : primary.remaining < 0.4 ? "mid" : ""}`} title={[quotaTitle, tokTitle].filter(Boolean).join(" / ")}>{tf("残り {pct}%", { pct: Math.round(primary.remaining * 100) })}</div>
                           ) : (
                             ut && total > 0 && <div className="part-model" title={tokTitle}>{fmtTok(total)} tok</div>
                           )}
@@ -844,7 +853,7 @@ export function ChatPane({
                     <button className="mini part-edit" disabled={!remoteOnline} onClick={() => setModal({ kind: "remoteParticipants", peerId: activeRemote.peerId, chatId: activeRemoteChat.id })}>{t("参加者を変更")}</button>
                   )}
                   {!isRemoteActive && activeChat && !activeChat.dmAgent && (
-                    <button className="mini part-edit" onClick={() => setModal({ kind: "participants", chatId: activeChat.id })}>参加者を変更</button>
+                    <button className="mini part-edit" onClick={() => setModal({ kind: "participants", chatId: activeChat.id })}>{t("参加者を変更")}</button>
                   )}
                 </div>
               )}
@@ -856,6 +865,7 @@ export function ChatPane({
           {showDashboard && (
             <Dashboard ui={ui} adapters={agentList} describes={describes} agentName={agentName} agentStatus={agentStatus} dotStatus={dotStatus} dotTitle={dotTitle} avatars={displayAvatars} avatarFrames={avatarFrames} pending={pendingList} busy={busy}
               onOpenDm={openDm} onSwitchWs={switchWorkspace} onOpenChat={activateChat}
+              onNewThread={() => setModal({ kind: "newThread" })}
               onAddProject={() => setModal({ kind: "project" })}
               onHireAgent={() => setModal({ kind: "hireAgent" })}
               onOpenFolder={openFolderWithToast}
@@ -880,11 +890,11 @@ export function ChatPane({
             <div className="welcome">
               <div className="welcome-logo">A</div>
               <h1>{isRemoteActive && activeRemotePeer ? `${activeRemotePeer.label}${activeRemoteWsProject ? ` / ${activeRemoteWsProject.name}` : ""}` : "AURQIS"}</h1>
-              <p>左の一覧からスレッドを開くか、タブバーの＋で新規スレッドを作成してください。スレッドへの送信は既定で全エージェント宛、@名前で宛先を指定できます。</p>
+              <p>{t("左の一覧からスレッドを開くか、タブバーの＋で新規スレッドを作成してください。スレッドへの送信は既定で全エージェント宛、@名前で宛先を指定できます。")}</p>
             </div>
           )}
           {(activeChat || (isRemoteActive && activeRemoteChat)) && displayMsgs.length === 0 && (
-            <div className="welcome"><p>最初のメッセージを送ると、応答中エージェントのセッションが始まります。</p></div>
+            <div className="welcome"><p>{t("最初のメッセージを送ると、エージェントのセッションが始まります。")}</p></div>
           )}
           {isRemoteActive && activeRemote && activeRemoteChat
             ? activeRemoteMsgs.map((m) => (
@@ -967,14 +977,14 @@ export function ChatPane({
                   onInsertToComposer={activeRemoteRuntime?.status === "online" ? insertIntoComposer : undefined}
                 />
               ))
-            : activeMsgs.map((m) => <MsgRow openAppView={openAppView} openBrowserUrl={openBrowserUrl} key={m.id} m={m} agentName={agentName} defaultPrTitle={activeChat?.title} baseDir={activeChat?.cwd || activeWorkspaceProject?.folder || undefined} onApproval={respondApproval} onChanges={(msg, action, prPayload) => respondChanges(msg, action, false, prPayload)} avatars={displayAvatars} frames={avatarFrames} adapters={adapters} runs={ui.runs} onPolicy={respondPolicy} onPolicyTask={updatePolicyTask} onReply={(msg) => setReplyDraft(msg)} onReact={toggleReaction} onInsertToComposer={insertIntoComposer} userName={userDisplayName(ui)} />)
+            : activeMsgs.map((m) => <MsgRow openAppView={openAppView} openBrowserUrl={openBrowserUrl} key={m.id} m={m} agentName={agentName} defaultPrTitle={activeChat?.title} baseDir={activeChat?.cwd || activeWorkspaceProject?.folder || undefined} onApproval={respondApproval} onChanges={(msg, action, prPayload) => respondChanges(msg, action, false, prPayload)} avatars={displayAvatars} frames={avatarFrames} adapters={adapters} runs={ui.runs} onPolicy={respondPolicy} onPolicyTask={updatePolicyTask} onReply={(msg) => setReplyDraft(msg)} onReact={toggleReaction} onRestoreBefore={restoreBefore} onPickCheckpoint={pickCheckpoint} onFork={forkThread} onInsertToComposer={insertIntoComposer} userName={userDisplayName(ui)} />)
           }
           {isRemoteActive && activeRemoteChat
             ? activeRemoteChat.busyAgents.map((a) => (
-                <div key={a} className="typing"><AgentAvatar id={a} label={remoteAgentName(a)} avatars={resolvedRemoteAvatars} frames={activeRemoteRuntime?.avatarFrames ?? {}} /><span className="typing-dots">{remoteAgentName(a)} が入力中…</span></div>
+                <div key={a} className="typing"><AgentAvatar id={a} label={remoteAgentName(a)} avatars={resolvedRemoteAvatars} frames={activeRemoteRuntime?.avatarFrames ?? {}} /><span className="typing-dots">{tf("{name} が入力中…", { name: remoteAgentName(a) })}</span></div>
               ))
             : activeChat && chatBusyAgents(activeChat.id).map((a) => (
-                <div key={a} className="typing"><AgentAvatar id={a} label={agentName(a)} avatars={displayAvatars} frames={avatarFrames} /><span className="typing-dots">{agentName(a)} が入力中…</span></div>
+                <div key={a} className="typing"><AgentAvatar id={a} label={agentName(a)} avatars={displayAvatars} frames={avatarFrames} /><span className="typing-dots">{tf("{name} が入力中…", { name: agentName(a) })}</span></div>
               ))
           }
         </ChatMessageList>
@@ -1006,7 +1016,7 @@ export function ChatPane({
           <div className="composer-wrap">
             {!isRemoteActive && cmdList !== null && activeChat && (
               <div className="mention-popup cmd-popup">
-                <div className="cmd-head">コマンド</div>
+                <div className="cmd-head">{t("コマンド")}</div>
                 {cmdListOptions.map((c, i) => (
                   <button key={c.name} className={i === cmdListSel ? "sel" : ""}
                     onMouseDown={(e) => e.preventDefault()}
@@ -1015,12 +1025,12 @@ export function ChatPane({
                     <span className="cmd-name">/{c.name}</span><span className="small" style={{ opacity: 0.75 }}>{c.desc}</span>
                   </button>
                 ))}
-                {cmdListOptions.length === 0 && <div className="cmd-empty dim small">一致するコマンドはありません（/model・/effort・/approval）</div>}
+                {cmdListOptions.length === 0 && <div className="cmd-empty dim small">{t("一致するコマンドはありません（/model・/effort・/approval）")}</div>}
               </div>
             )}
             {!isRemoteActive && cmdUi && activeChat && (
               <div className="mention-popup cmd-popup">
-                <div className="cmd-head">/{cmdUi.cmd}{cmdUi.agentId ? ` ― ${agentName(cmdUi.agentId)}` : " ― エージェントを選択"}</div>
+                <div className="cmd-head">/{cmdUi.cmd}{cmdUi.agentId ? ` — ${agentName(cmdUi.agentId)}` : ` — ${t("エージェントを選択")}`}</div>
                 {cmdOptions.map((o, i) => (
                   <button key={o.value} className={i === cmdSel ? "sel" : ""}
                     onMouseDown={(e) => e.preventDefault()}
@@ -1031,7 +1041,7 @@ export function ChatPane({
                   </button>
                 ))}
                 {cmdOptions.length === 0 && (
-                  <div className="cmd-empty dim small">{cmdUi.cmd === "model" ? "このアダプターはモデル一覧を申告していません" : cmdUi.cmd === "effort" ? "このモデルは推論レベルの指定に対応していません" : "対象のエージェントがいません"}</div>
+                  <div className="cmd-empty dim small">{cmdUi.cmd === "model" ? t("このアダプターはモデル一覧を申告していません") : cmdUi.cmd === "effort" ? t("このモデルは推論レベルの指定に対応していません") : t("対象のエージェントがいません")}</div>
                 )}
               </div>
             )}
@@ -1102,7 +1112,7 @@ export function ChatPane({
             })()}
             {replyDraft && replyDraft.chatId === curChatId && (
               <div className="reply-bar">
-                <span className="reply-bar-text">↩ {replyDraft.agentId ? curNameOf(replyDraft.agentId) : "自分"} への返信：{replyDraft.text.slice(0, 60)}</span>
+                <span className="reply-bar-text">↩ {tf("{name} への返信：", { name: replyDraft.agentId ? curNameOf(replyDraft.agentId) : t("自分") })}{replyDraft.text.slice(0, 60)}</span>
                 <button className="mini" onClick={() => setReplyDraft(null)}>✕</button>
               </div>
             )}
@@ -1251,6 +1261,12 @@ export function ChatPane({
                     }).catch(() => undefined);
                   }}>＋</button>
                 )}
+                {IS_WINDOWS && !remoteOffline && <button type="button" className="pill-add pill-mic" title={t("音声入力（Windows の音声入力を開きます）")} aria-label={t("音声入力")} onClick={() => {
+                  composerRef.current?.focus();
+                  invoke("start_dictation").catch(() => showToast(t("音声入力を開けませんでした。Win+H を押してください。"), "error"));
+                }}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></svg>
+                </button>}
                 <textarea ref={composerRef} value={input} rows={1} disabled={remoteOffline} placeholder={remoteOffline ? `${activeRemotePeer?.label ?? ""} ${t("はオフラインです（読み取り専用）")}` : t("メッセージを送信（@で宛先指定、#でファイル参照、無指定は全員へ）")}
                   onPaste={onComposerPaste}
                   onClick={(e) => setHashCursor(e.currentTarget.selectionStart)}

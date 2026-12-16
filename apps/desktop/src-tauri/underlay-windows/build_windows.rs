@@ -16,6 +16,7 @@ pub fn build() {
         "underlay-windows/stage.mjs",
         "underlay-windows/host.cpp",
         "underlay-windows/cef_title.h",
+        "underlay-windows/cef_devtools.h",
         "../vendor/cef-150.0.25-windows-headers.tar.gz",
     ] {
         println!("cargo:rerun-if-changed={file}");

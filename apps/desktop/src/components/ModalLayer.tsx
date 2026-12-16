@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { t } from "../i18n";
+import { t, tf } from "../i18n";
 import type {
   AdapterInfo,
   AgentInstance,
@@ -59,8 +59,8 @@ export function ParticipantChecklist({ adapters, standalone, picked, onToggle, a
               <input type="checkbox" disabled={disabled} checked={checked} onChange={() => onToggle(a.id)} />
               <span className="thread-dot" style={{ background: AGENT_COLORS[a.id] ?? "#666" }} />
               {agentNames?.[a.id] ?? a.name} <span className="dim small">@{a.id}</span>
-              {isSolo && <span className="dim small">（単独利用のみ：他のエージェントと併用できません）</span>}
-              {!!agentOff?.[a.id] && <span className="dim small">（設定で OFF 中）</span>}
+              {isSolo && <span className="dim small">{t("（単独利用のみ：他のエージェントと併用できません）")}</span>}
+              {!!agentOff?.[a.id] && <span className="dim small">{t("（設定で OFF 中）")}</span>}
             </label>
             {showRoles && checked && onRoleChange && (
               <select
@@ -139,7 +139,7 @@ export function ParticipantsEditor({ chat, ui, setUi, close }: {
       <h3>{t("スレッドの参加者")}</h3>
       <p className="dim small">{t("このスレッドの新着通知は、参加しているエージェントにだけ届きます。")}</p>
       {picked !== null && picked.length >= 2 && (
-        <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
+        <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
       )}
       {picked === null && <p className="dim">{t("読み込み中…")}</p>}
       {picked !== null && (
@@ -283,49 +283,64 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
   }, [modal.kind, project?.id, thread?.id]);
 
   const close = () => { if (!ghCloning) setModal(null); };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!boxRef.current?.contains(document.activeElement)) boxRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      // A stray Escape must not throw away a long text being written.
+      if (event.target instanceof HTMLTextAreaElement) return;
+      event.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   return (
     <div className="modal-bg" onClick={close}>
-      <div className={`modal${modal.kind === "project" && projMode === "github" ? " modal-wide" : ""}`} onClick={(e) => e.stopPropagation()}>
+      <div ref={boxRef} role="dialog" aria-modal="true" tabIndex={-1} className={`modal${modal.kind === "project" && projMode === "github" ? " modal-wide" : ""}`} onClick={(e) => e.stopPropagation()}>
         {modal.kind === "newThread" && ntProject === null && (
           <>
-            <h3>新規スレッドのプロジェクト</h3>
-            <p className="dim small">スレッドを作るプロジェクトを選んでください。作業フォルダはプロジェクトのフォルダになります。次に参加エージェントを選びます。</p>
+            <h3>{t("新規スレッドのプロジェクト")}</h3>
+            <p className="dim small">{t("スレッドを作るプロジェクトを選んでください。作業フォルダはプロジェクトのフォルダになります。次に参加エージェントを選びます。")}</p>
             <div className="pick-list">
               {ui.projects.map((p) => (
                 <button key={p.id} className="pick-item" onClick={() => setNtProject({ id: p.id })}>
                   <span className="pick-name"><FolderIco size={15} /> {p.name}</span>
                   <span className="dim small">{p.folder}</span>
-                  {ui.activeWorkspace === p.id && <span className="dim small">（現在のワークスペース）</span>}
+                  {ui.activeWorkspace === p.id && <span className="dim small">{t("（現在のワークスペース）")}</span>}
                 </button>
               ))}
               <button className="pick-item" onClick={() => setNtProject({ id: null })}>
-                <span className="pick-name">プロジェクトなし</span>
-                <span className="dim small">既定のフォルダで作成します</span>
+                <span className="pick-name">{t("プロジェクトなし")}</span>
+                <span className="dim small">{t("既定のフォルダで作成します")}</span>
               </button>
             </div>
             <div className="modal-actions">
-              <button onClick={close}>キャンセル</button>
+              <button onClick={close}>{t("キャンセル")}</button>
             </div>
           </>
         )}
         {modal.kind === "newThread" && ntProject !== null && (
           <>
-            <h3>参加エージェント</h3>
+            <h3>{t("参加エージェント")}</h3>
             <p className="dim small">
-              プロジェクト: {ntProject.id ? (ui.projects.find((p) => p.id === ntProject.id)?.name ?? "") : "プロジェクトなし"}。
-              このスレッドに参加するエージェントを選んでください。新着通知は参加者にだけ届きます。
+              {tf("プロジェクト: {name}。", { name: ntProject.id ? (ui.projects.find((p) => p.id === ntProject.id)?.name ?? "") : t("プロジェクトなし") })}
+              {t("このスレッドに参加するエージェントを選んでください。新着通知は参加者にだけ届きます。")}
             </p>
             {ntPicked.length >= 2 && (
-              <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
+              <p className="dim small">{t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。未決定のまま作成することもでき、全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}</p>
             )}
             <ParticipantChecklist adapters={ntAdapters} standalone={ntStandalone} picked={ntPicked}
               onToggle={(id) => setNtPicked((prev) => toggleParticipant(prev, id, ntStandalone))}
               agentOff={ui.agentOff} agentNames={ui.agentNames}
               roles={ntRoles} onRoleChange={setNtRoleFor} />
             <div className="modal-actions">
-              <button onClick={() => setNtProject(null)}>戻る</button>
-              <button onClick={close}>キャンセル</button>
-              <button className="primary" disabled={ntPicked.length === 0} onClick={() => onPickProject?.(ntProject.id, ntPicked, ntPicked.length >= 2 ? normalizeParticipantRoles(ntRoles, ntPicked) : undefined)}>スレッドを作成</button>
+              <button onClick={() => setNtProject(null)}>{t("戻る")}</button>
+              <button onClick={close}>{t("キャンセル")}</button>
+              <button className="primary" disabled={ntPicked.length === 0} onClick={() => onPickProject?.(ntProject.id, ntPicked, ntPicked.length >= 2 ? normalizeParticipantRoles(ntRoles, ntPicked) : undefined)}>{t("スレッドを作成")}</button>
             </div>
           </>
         )}
@@ -356,7 +371,7 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
             </div>
             {projMode === "local" ? (
               <>
-                <label>フォルダ</label>
+                <label>{t("フォルダ")}</label>
                 <div className="folder-row">
                   <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={effectiveDefaultFolder || t("ホームディレクトリ")} />
                   <button onClick={() => {
@@ -368,14 +383,14 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
                     }).catch(() => undefined);
                   }}>{t("フォルダを選ぶ")}</button>
                 </div>
-                <label>名前</label>
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例: AURQIS" />
+                <label>{t("名前")}</label>
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("例: AURQIS")} />
                 <div className="modal-actions">
                   <button onClick={close}>{t("キャンセル")}</button>
                   <button className="primary" disabled={!name.trim() || !folder.trim()} onClick={() => {
                     setUi((prev) => ({ ...prev, projects: [...prev.projects, { id: uid("p"), name: name.trim(), folder: folder.trim(), archived: false, collapsed: false }] }));
                     close();
-                  }}>追加</button>
+                  }}>{t("追加")}</button>
                 </div>
               </>
             ) : (
@@ -478,7 +493,7 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
                     setGhFolderName(e.target.value);
                     setGhFolderEdited(true);
                   }}
-                  placeholder="例: my-repo"
+                  placeholder={t("例: my-repo")}
                   disabled={ghCloning}
                 />
                 {ghCloneError && <div className="gh-notice err">{ghCloneError}</div>}
@@ -499,14 +514,14 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
         )}
         {modal.kind === "rename" && project && (
           <>
-            <h3>プロジェクト名の変更</h3>
+            <h3>{t("プロジェクト名の変更")}</h3>
             <input value={name} onChange={(e) => setName(e.target.value)} />
             <div className="modal-actions">
-              <button onClick={close}>キャンセル</button>
+              <button onClick={close}>{t("キャンセル")}</button>
               <button className="primary" disabled={!name.trim()} onClick={() => {
                 setUi((prev) => ({ ...prev, projects: prev.projects.map((x) => (x.id === project.id ? { ...x, name: name.trim() } : x)) }));
                 close();
-              }}>保存</button>
+              }}>{t("保存")}</button>
             </div>
           </>
         )}
@@ -515,28 +530,28 @@ export function ModalLayer({ modal, setModal, ui, setUi, defaultRoot, onPickProj
         )}
         {modal.kind === "renameThread" && thread && (
           <>
-            <h3>スレッド名を変更</h3>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="スレッド名" autoFocus
+            <h3>{t("スレッド名を変更")}</h3>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("スレッド名")} autoFocus
               onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) { setUi((prev) => ({ ...prev, chats: prev.chats.map((x) => (x.id === thread.id ? { ...x, title: name.trim() } : x)) })); close(); } }} />
             <div className="modal-actions">
-              <button onClick={close}>キャンセル</button>
+              <button onClick={close}>{t("キャンセル")}</button>
               <button className="primary" disabled={!name.trim()} onClick={() => {
                 setUi((prev) => ({ ...prev, chats: prev.chats.map((x) => (x.id === thread.id ? { ...x, title: name.trim() } : x)) }));
                 close();
-              }}>保存</button>
+              }}>{t("保存")}</button>
             </div>
           </>
         )}
         {modal.kind === "memory" && project && (
           <>
-            <h3>プロジェクトメモリ（{project.name}）</h3>
+            <h3>{tf("プロジェクトメモリ（{name}）", { name: project.name })}</h3>
             <p className="dim small">{project.folder}\BOARD-MEMORY.md</p>
-            {memory === null ? <p>読み込み中…</p> : <textarea className="memory-edit" value={memory} onChange={(e) => setMemory(e.target.value)} rows={18} />}
+            {memory === null ? <p>{t("読み込み中…")}</p> : <textarea className="memory-edit" value={memory} onChange={(e) => setMemory(e.target.value)} rows={18} />}
             <div className="modal-actions">
-              <button onClick={close}>閉じる</button>
+              <button onClick={close}>{t("閉じる")}</button>
               <button className="primary" disabled={memory === null} onClick={() => {
                 void invoke("write_project_memory", { folder: project.folder, content: memory ?? "" }).then(close).catch(() => undefined);
-              }}>保存</button>
+              }}>{t("保存")}</button>
             </div>
           </>
         )}

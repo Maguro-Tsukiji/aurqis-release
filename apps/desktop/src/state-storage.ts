@@ -1,5 +1,6 @@
 import { restoreRightPane } from "./right-tabs";
 import type { ComposerAttachment } from "./composer-attachments";
+import { setAsideDamagedState } from "./persist";
 import { pruneOrphanMessagesFromUiState } from "./chat-cleanup";
 import type { ChatThread, LegacySecrets, Msg, ResolvedComposerAttachmentPayload, UiState } from "./types";
 import { HOME_WS, LEGACY_KEY, STORE_KEY, USER_MARKER, attachmentUrlCache, defaultState, wsOfChat } from "./helpers";
@@ -166,28 +167,33 @@ export function extractLegacySecrets(obj: unknown): { decisionCreds?: Record<str
   return { decisionCreds, homeSecret };
 }
 
-export function loadInitialState(): { ui: UiState; legacySecrets: LegacySecrets } {
+export function loadInitialState(): { ui: UiState; legacySecrets: LegacySecrets; damaged?: boolean } {
   let hasLegacyKey = false;
   try { hasLegacyKey = localStorage.getItem(LEGACY_KEY) !== null; } catch { /* ignore */ }
+  let damaged = false;
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
+      damaged = true;
       const p = JSON.parse(raw) as UiState;
       if (Array.isArray(p.projects) && Array.isArray(p.chats)) {
         const legacySecrets: LegacySecrets = { ...extractLegacySecrets(p), hasLegacyKey };
-        const merged = sanitizeUiForStorage({ ...defaultState(), ...p });
+        const merged = sanitizeUiForStorage({ ...defaultState(), lang: "ja", ...p });
         const migrated = pruneOrphanMessagesFromUiState(merged).state;
         if (Array.isArray(migrated.messages)) migrated.messages = capMessages(migrated.messages);
         return { ui: restoreRightPane(migrated), legacySecrets };
       }
     }
   } catch { /* fall through to LEGACY_KEY */ }
+  if (damaged) {
+    try { setAsideDamagedState(localStorage, STORE_KEY); } catch { /* storage unavailable */ }
+  }
   try {
     const legacy = localStorage.getItem(LEGACY_KEY);
     if (legacy) {
       const p = JSON.parse(legacy) as Partial<UiState> & { chats?: ChatThread[] };
       const legacySecrets: LegacySecrets = { ...extractLegacySecrets(p), hasLegacyKey: true };
-      const base = defaultState();
+      const base: UiState = { ...defaultState(), lang: "ja" };
       if (Array.isArray(p.projects) && p.projects.length) base.projects = p.projects;
       if (Array.isArray(p.chats)) base.chats = p.chats;
       if (Array.isArray(p.messages)) base.messages = p.messages;
@@ -202,8 +208,8 @@ export function loadInitialState(): { ui: UiState; legacySecrets: LegacySecrets 
       }
       const migrated = pruneOrphanMessagesFromUiState(sanitizeUiForStorage(base)).state;
       if (Array.isArray(migrated.messages)) migrated.messages = capMessages(migrated.messages);
-      return { ui: restoreRightPane(migrated), legacySecrets };
+      return { ui: restoreRightPane(migrated), legacySecrets, damaged };
     }
   } catch { /* fall through */ }
-  return { ui: restoreRightPane(defaultState()), legacySecrets: { hasLegacyKey: false } };
+  return { ui: restoreRightPane(defaultState()), legacySecrets: { hasLegacyKey: false }, damaged };
 }

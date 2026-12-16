@@ -22,21 +22,28 @@ import threading
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from core import AdapterError, OpencodeAdapter, DEFAULT_APPROVAL_TIMEOUT_SEC, PROTOCOL_VERSION  # noqa: E402
+from core import AcpAgent, AdapterError, OpencodeAdapter, DEFAULT_APPROVAL_TIMEOUT_SEC, PROTOCOL_VERSION  # noqa: E402
 from cli_locate import resolve_cli  # noqa: E402
 
 
-def default_state_dir():
+def default_state_dir(agent_id='opencode'):
     base = os.environ.get('LOCALAPPDATA') or str(Path.home() / '.local' / 'state')
-    return str(Path(base) / 'aurqis2' / 'adapters' / 'opencode')
+    return str(Path(base) / 'aurqis2' / 'adapters' / agent_id)
 
 
 def main():
     parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument('--state-dir', default=os.environ.get('AURQIS2_OPENCODE_STATE_DIR') or default_state_dir())
+    parser.add_argument('--state-dir', default=None)
+    # Another ACP agent instead of OpenCode (see AcpAgent in core.py).
+    parser.add_argument('--agent-id', default='opencode')
+    parser.add_argument('--agent-name', default='OpenCode')
+    parser.add_argument('--acp-args', default='["acp"]', help='JSON list: arguments that start the ACP server')
     parser.add_argument('--cli', default=os.environ.get('AURQIS2_OPENCODE_CLI') or 'opencode')
     parser.add_argument('--approval-timeout-sec', type=float, default=DEFAULT_APPROVAL_TIMEOUT_SEC)
     options = parser.parse_args()
+    agent = AcpAgent(options.agent_id, options.agent_name, json.loads(options.acp_args))
+    state_dir = options.state_dir or (os.environ.get('AURQIS2_OPENCODE_STATE_DIR') if agent.is_opencode else None) \
+        or default_state_dir(agent.id)
 
     stdout = sys.stdout
     stdout.reconfigure(encoding='utf-8', newline='\n')
@@ -49,7 +56,7 @@ def main():
             stdout.write(data + '\n')
             stdout.flush()
 
-    adapter = OpencodeAdapter(options.state_dir, cli=resolve_cli(options.cli),
+    adapter = OpencodeAdapter(state_dir, agent=agent, cli=resolve_cli(options.cli),
                               approval_timeout_sec=options.approval_timeout_sec,
                               emit=lambda event: send({'method': 'event', 'params': event}))
 

@@ -1,8 +1,10 @@
+import { tr, trf, dateLocale, currentLang, readLangPref, saveLangPref, type LangPref } from "./i18n";
 import {
   Fragment,
   Suspense,
   lazy,
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useReducer,
@@ -45,6 +47,7 @@ import {
   type PeerThreadRun,
   type SavedHost,
 } from "./hosts";
+import { disablePush, enablePush, pushBlocker, readPushPrefs, rotatePush, startPushSync, takeOpenRequest, updatePush, type OpenRequest } from "./push";
 
 /* ================= status & helpers ================= */
 
@@ -59,7 +62,7 @@ const STATUS_LABELS: Record<string, string> = {
 function statusOf(c: PeerChat): { k: string; label: string } | null {
   const k = c.status?.k ?? (c.pending > 0 ? "pending" : c.busyAgents?.length ? "busy" : undefined);
   if (!k || !STATUS_LABELS[k]) return null;
-  return { k, label: STATUS_LABELS[k] };
+  return { k, label: tr(STATUS_LABELS[k]) };
 }
 
 function StatusChip({ chat, list }: { chat: PeerChat; list?: boolean }) {
@@ -77,18 +80,18 @@ function hostDotClass(status: HostConnStatus): string {
 }
 
 function defaultDeviceName(): string {
-  if (typeof navigator === "undefined") return "スマホ";
+  if (typeof navigator === "undefined") return tr("スマホ");
   if (/iPhone/i.test(navigator.userAgent)) return "iPhone";
   if (/iPad/i.test(navigator.userAgent)) return "iPad";
   if (/Android/i.test(navigator.userAgent)) return "Android";
-  return "スマホ";
+  return tr("スマホ");
 }
 
 function hostSummaryLine(rt?: HostRuntime): string {
   if (!rt?.summary) return "";
   const chCount = rt.summary.chats.filter((c) => !c.archived && !c.dmAgent).length;
   const agCount = rt.summary.agents.filter((a) => !a.off).length;
-  return `エージェント ${agCount} ・ スレッド ${chCount}`;
+  return trf("エージェント {n} ・ スレッド {n2}", { n: agCount, n2: chCount });
 }
 
 function chatLastPreview(
@@ -100,7 +103,7 @@ function chatLastPreview(
   if (loaded.length > 0) {
     const last = loaded[loaded.length - 1];
     const prefix = last.agentId ? `${agentName(last.agentId)}: ` : "";
-    const body = last.text.trim() || (last.attachments?.length ? "🖼 画像を添付" : "");
+    const body = last.text.trim() || (last.attachments?.length ? tr("🖼 画像を添付") : "");
     return { text: `${prefix}${body}`.slice(0, 80), ts: last.ts };
   }
   if (chat.lastMessage) {
@@ -338,20 +341,20 @@ function TabBar({ active, onSelect }: { active: "home" | "chat" | "settings"; on
   return (
     <nav className="tabbar">
       <button className={active === "home" ? "on" : ""} onClick={() => onSelect("home")}>
-        <span className="tab-ico"><Ico kind="home" sw={active === "home" ? 2.3 : 2} /></span>ホーム
+        <span className="tab-ico"><Ico kind="home" sw={active === "home" ? 2.3 : 2} /></span>{tr("ホーム")}
       </button>
       <button className={active === "chat" ? "on" : ""} onClick={() => onSelect("chat")}>
-        <span className="tab-ico"><Ico kind="chat" sw={active === "chat" ? 2.3 : 2} /></span>チャット
+        <span className="tab-ico"><Ico kind="chat" sw={active === "chat" ? 2.3 : 2} /></span>{tr("チャット")}
       </button>
       <button className={active === "settings" ? "on" : ""} onClick={() => onSelect("settings")}>
-        <span className="tab-ico"><Ico kind="gear" sw={active === "settings" ? 2.3 : 2} /></span>設定
+        <span className="tab-ico"><Ico kind="gear" sw={active === "settings" ? 2.3 : 2} /></span>{tr("設定")}
       </button>
     </nav>
   );
 }
 
 const fmtTime = (ts: number) =>
-  new Date(ts).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", hour12: false });
+  new Date(ts).toLocaleTimeString(dateLocale(), { hour: "numeric", minute: "2-digit", hour12: false });
 
 const mobileChatMarked = new Marked();
 mobileChatMarked.use(
@@ -451,9 +454,9 @@ const Markdown = memo(function Markdown({ text, streaming, onNotice }: { text: s
     }
     e.preventDefault();
     if (target.kind === "local") {
-      onNotice?.("PC上のローカルファイルリンクはモバイル版からは開けません");
+      onNotice?.(tr("PC上のローカルファイルリンクはモバイル版からは開けません"));
     } else if (target.kind === "unsupported") {
-      onNotice?.("この形式のリンクには対応していません");
+      onNotice?.(tr("この形式のリンクには対応していません"));
     }
   };
   return <div className="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
@@ -500,18 +503,18 @@ function ApprovalCard({
   const a = m.approval!;
   return (
     <div className="card approval-card">
-      <div className="approval-head">⚠ 承認リクエスト（{agentName}）</div>
+      <div className="approval-head">{trf("⚠ 承認リクエスト（{name}）", { name: agentName })}</div>
       <p className="approval-summary">{a.summary || a.kind}</p>
       {a.detail && (
         <>
           <button className="mini-btn" onClick={() => setShowDetail((v) => !v)}>
-            {showDetail ? "詳細を閉じる" : "詳細を見る"}
+            {showDetail ? tr("詳細を閉じる") : tr("詳細を見る")}
           </button>
           {showDetail && <pre className="term approval-detail">{a.detail}</pre>}
         </>
       )}
       {a.decision ? (
-        <p className="approval-decided">{a.decision === "allow" ? "✓ 承認しました" : a.decision === "deny" ? "↩ 差し戻しました" : `→ ${a.decision}`}</p>
+        <p className="approval-decided">{a.decision === "allow" ? tr("✓ 承認しました") : a.decision === "deny" ? tr("↩ 差し戻しました") : `→ ${a.decision}`}</p>
       ) : (
         <div className="approval-btns">
           <button
@@ -519,14 +522,14 @@ function ApprovalCard({
             disabled={!hostOnline}
             onClick={() => send({ type: "approval", chatId, approvalId: a.approvalId, decision: "allow" })}
           >
-            承認する
+            {tr("承認する")}
           </button>
           <button
             className="btn-deny"
             disabled={!hostOnline}
             onClick={() => send({ type: "approval", chatId, approvalId: a.approvalId, decision: "deny" })}
           >
-            差し戻す
+            {tr("差し戻す")}
           </button>
         </div>
       )}
@@ -550,22 +553,22 @@ function ChangesCard({
   const c = m.changes!;
   return (
     <div className="card approval-card">
-      <div className="approval-head">📦 変更の確認（{agentName}）</div>
+      <div className="approval-head">{trf("📦 変更の確認（{name}）", { name: agentName })}</div>
       <p className="approval-summary">
-        {c.files.length} ファイルの変更があります{c.ahead > 0 ? `（先行 ${c.ahead} コミット）` : ""}
+        {trf("{n} ファイルの変更があります{n2}", { n: c.files.length, n2: c.ahead > 0 ? trf("（先行 {n} コミット）", { n: c.ahead }) : "" })}
       </p>
       <p className="approval-files">
-        {c.files.slice(0, 6).join("、")}
-        {c.files.length > 6 ? ` ほか${c.files.length - 6}件` : ""}
+        {c.files.slice(0, 6).join(tr("、"))}
+        {c.files.length > 6 ? trf(" ほか{n}件", { n: c.files.length - 6 }) : ""}
       </p>
       {(c.shortStat || c.stat) && <p className="approval-files">{c.shortStat || c.stat}</p>}
       {c.prUrl && (
         <p className="approval-files">
-          <a href={c.prUrl} target="_blank" rel="noopener noreferrer" className="pr-link">PR を開く ↗</a>
+          <a href={c.prUrl} target="_blank" rel="noopener noreferrer" className="pr-link">{tr("PR を開く ↗")}</a>
         </p>
       )}
       {c.decision ? (
-        <p className="approval-decided">{c.decision === "merged" ? "✓ マージしました" : "🗑 破棄しました"}</p>
+        <p className="approval-decided">{c.decision === "merged" ? tr("✓ マージしました") : tr("🗑 破棄しました")}</p>
       ) : (
         <div className="approval-btns">
           <button
@@ -573,18 +576,18 @@ function ChangesCard({
             disabled={!hostOnline}
             onClick={() => send({ type: "changes", chatId, msgId: m.id, action: "merge" })}
           >
-            マージする
+            {tr("マージする")}
           </button>
           <button
             className="btn-deny"
             disabled={!hostOnline}
             onClick={() => {
-              if (window.confirm("この変更を破棄しますか？（元に戻せません）")) {
+              if (window.confirm(tr("この変更を破棄しますか？（元に戻せません）"))) {
                 send({ type: "changes", chatId, msgId: m.id, action: "discard" });
               }
             }}
           >
-            破棄する
+            {tr("破棄する")}
           </button>
         </div>
       )}
@@ -615,15 +618,15 @@ function PolicyCard({
   const taskBadge = (idx: number) => {
     const st = matchedRun?.tasks?.[idx]?.status;
     if (!st) return null;
-    if (st === "done") return <span className="pol-status done">✔ 完了</span>;
-    if (st === "failed") return <span className="pol-status fail">✘ 失敗</span>;
-    if (st === "running") return <span className="pol-status running">実行中…</span>;
-    return <span className="pol-status queued">待ち</span>;
+    if (st === "done") return <span className="pol-status done">{tr("✔ 完了")}</span>;
+    if (st === "failed") return <span className="pol-status fail">{tr("✘ 失敗")}</span>;
+    if (st === "running") return <span className="pol-status running">{tr("実行中…")}</span>;
+    return <span className="pol-status queued">{tr("待ち")}</span>;
   };
 
   return (
     <div className="card policy-card">
-      <div className="policy-head">📋 方針（合議の結果）{senderLabel ? ` — ${senderLabel}` : ""}</div>
+      <div className="policy-head">{trf("📋 方針（合議の結果）{name}", { name: senderLabel ? ` — ${senderLabel}` : "" })}</div>
       {p.approach && (
         <div className="policy-approach">
           <Markdown text={p.approach} onNotice={onNotice} />
@@ -637,8 +640,8 @@ function PolicyCard({
               <div className="pol-body">
                 <div className="pol-title">{t.title}</div>
                 <div className="pol-meta">
-                  <span>担当: {agentName(t.agentId)}</span>
-                  {t.dependsOn.length > 0 && <span>依存: {t.dependsOn.map((d) => d + 1).join("・")}</span>}
+                  <span>{trf("担当: {name}", { name: agentName(t.agentId) })}</span>
+                  {t.dependsOn.length > 0 && <span>{trf("依存: {v}", { v: t.dependsOn.map((d) => d + 1).join("・") })}</span>}
                 </div>
               </div>
               {p.state === "running" && taskBadge(i)}
@@ -653,20 +656,20 @@ function PolicyCard({
             disabled={!hostOnline}
             onClick={() => send({ type: "policy", chatId, msgId: m.id, action: "run" })}
           >
-            方針を実行
+            {tr("方針を実行")}
           </button>
           <button
             className="btn-deny"
             disabled={!hostOnline}
             onClick={() => send({ type: "policy", chatId, msgId: m.id, action: "cancel" })}
           >
-            キャンセル
+            {tr("キャンセル")}
           </button>
         </div>
       )}
-      {p.state === "running" && <p className="approval-decided">▶ 方針を実行中です…</p>}
-      {p.state === "done" && <p className="approval-decided">✓ 方針の実行が完了しました</p>}
-      {p.state === "cancelled" && <p className="approval-decided">↩ 方針をキャンセルしました</p>}
+      {p.state === "running" && <p className="approval-decided">{tr("▶ 方針を実行中です…")}</p>}
+      {p.state === "done" && <p className="approval-decided">{tr("✓ 方針の実行が完了しました")}</p>}
+      {p.state === "cancelled" && <p className="approval-decided">{tr("↩ 方針をキャンセルしました")}</p>}
     </div>
   );
 }
@@ -682,15 +685,15 @@ function LegacyMigrationNotice({
 }) {
   return (
     <section className="card migration-card">
-      <strong>Cloudflare リレー連携は廃止しました</strong>
+      <strong>{tr("Cloudflare リレー連携は廃止しました")}</strong>
       <p className="pair-note">
-        以前の phone-relay の接続情報は使えません。現在は Tailnet 直結（マルチデスクトップ対応）で接続します。デスクトップの「設定 → 共有とリモート」からペアリングし直してください。
+        {tr("以前の phone-relay の接続情報は使えません。現在は Tailnet 直結（マルチデスクトップ対応）で接続します。デスクトップの「設定 → 共有とリモート」からペアリングし直してください。")}
       </p>
       <div className="row-actions">
         {onAddHost && (
-          <button className="mini-btn accent" onClick={onAddHost}>＋ デスクトップを追加</button>
+          <button className="mini-btn accent" onClick={onAddHost}>{tr("＋ デスクトップを追加")}</button>
         )}
-        <button className="mini-btn" onClick={onDismiss}>了解（非表示）</button>
+        <button className="mini-btn" onClick={onDismiss}>{tr("了解（非表示）")}</button>
       </div>
     </section>
   );
@@ -744,7 +747,7 @@ function PairHostForm({
       return;
     }
     if (!p.wsUrl) {
-      setErr("接続先 URL（例: wss://mac-mini.tail123.ts.net/ws）を入力してください");
+      setErr(tr("接続先 URL（例: wss://mac-mini.tail123.ts.net/ws）を入力してください"));
       return;
     }
     if (p.mixedContent) {
@@ -753,7 +756,7 @@ function PairHostForm({
     }
     const pin = targetCode.replace(/\D/g, "");
     if (!/^\d{6}$/.test(pin)) {
-      setErr("6桁のペアリングコードを入力してください");
+      setErr(tr("6桁のペアリングコードを入力してください"));
       return;
     }
     setBusy(true);
@@ -767,7 +770,7 @@ function PairHostForm({
       });
       onSuccess(saved);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "ペアリングに失敗しました");
+      setErr(e instanceof Error ? e.message : tr("ペアリングに失敗しました"));
     } finally {
       setBusy(false);
     }
@@ -805,20 +808,20 @@ function PairHostForm({
           <rect x="3" y="14" width="7" height="7" rx="1" />
           <path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6v-3" />
         </svg>
-        <span>QR コードをスキャンしてペアリング</span>
+        <span>{tr("QR コードをスキャンしてペアリング")}</span>
       </button>
 
       <p className="pair-note">
-        デスクトップ版 AURQIS の「設定 → 共有とリモート」で発行した QR コードを読み取るか、接続 URL と 6 桁コードを入力してください。
+        {tr("デスクトップ版 AURQIS の「設定 → 共有とリモート」で発行した QR コードを読み取るか、接続 URL と 6 桁コードを入力してください。")}
       </p>
 
       <label className="pair-label">
-        接続先 URL またはペアリング文字列
+        {tr("接続先 URL またはペアリング文字列")}
         <input
           className="pair-input"
           value={rawUrl}
           onChange={(e) => handleUrlInput(e.target.value)}
-          placeholder="wss://mac-mini.tail123.ts.net/ws または aurqiss://..."
+          placeholder={tr("wss://mac-mini.tail123.ts.net/ws または aurqiss://...")}
           autoCapitalize="none"
           autoCorrect="off"
           inputMode="url"
@@ -826,7 +829,7 @@ function PairHostForm({
       </label>
 
       {parsed.wsUrl && rawUrl.trim() !== parsed.wsUrl && (
-        <p className="pair-hint">接続先：{parsed.wsUrl}</p>
+        <p className="pair-hint">{trf("接続先：{v}", { v: parsed.wsUrl })}</p>
       )}
 
       {parsed.mixedContent && (
@@ -834,7 +837,7 @@ function PairHostForm({
       )}
 
       <label className="pair-label">
-        ペアリングコード（6桁）
+        {tr("ペアリングコード（6桁）")}
         <input
           className="pair-input"
           value={code}
@@ -845,17 +848,17 @@ function PairHostForm({
       </label>
 
       <label className="pair-label">
-        デスクトップ表示名（任意）
+        {tr("デスクトップ表示名（任意）")}
         <input
           className="pair-input"
           value={customName}
           onChange={(e) => setCustomName(e.target.value)}
-          placeholder="例: Mac mini / Windows PC"
+          placeholder={tr("例: Mac mini / Windows PC")}
         />
       </label>
 
       <label className="pair-label">
-        この端末の名前
+        {tr("この端末の名前")}
         <input
           className="pair-input"
           value={deviceName}
@@ -868,10 +871,10 @@ function PairHostForm({
 
       <div className={onCancel ? "sheet-actions" : "pair-actions"}>
         {onCancel && (
-          <button className="btn-deny" disabled={busy} onClick={onCancel}>キャンセル</button>
+          <button className="btn-deny" disabled={busy} onClick={onCancel}>{tr("キャンセル")}</button>
         )}
         <button className="btn-allow pair-btn" disabled={busy} onClick={() => void submit()}>
-          {busy ? "接続中…" : "ペアリングする"}
+          {busy ? tr("接続中…") : tr("ペアリングする")}
         </button>
       </div>
 
@@ -933,12 +936,12 @@ function Home({
           (m) => (m.approval && !m.approval.decision) || (m.changes && !m.changes.decision) || m.policy?.state === "pending",
         );
         const detail = pendingCard?.approval
-          ? `承認: ${pendingCard.approval.summary || pendingCard.approval.kind}`
+          ? trf("承認: {summary}", { summary: pendingCard.approval.summary || pendingCard.approval.kind })
           : pendingCard?.changes
-            ? `変更: ${pendingCard.changes.files.length} ファイル`
+            ? trf("変更: {n} ファイル", { n: pendingCard.changes.files.length })
             : pendingCard?.policy
-              ? "方針の確認待ち"
-              : c.status?.d || `${c.pending}件の対応待ち`;
+              ? tr("方針の確認待ち")
+              : c.status?.d || trf("{n}件の対応待ち", { n: c.pending });
         items.push({ host: h, chat: c, detail });
       }
     }
@@ -995,8 +998,8 @@ function Home({
 
       <section>
         <div className="sec-head">
-          <h2 className="sec-title">デスクトップ（{onlineCount}/{hosts.length} 台オンライン）</h2>
-          <button className="mini-btn accent" onClick={onAddHost}>＋ デスクトップを追加</button>
+          <h2 className="sec-title">{trf("デスクトップ（{online}/{n} 台オンライン）", { online: onlineCount, n: hosts.length })}</h2>
+          <button className="mini-btn accent" onClick={onAddHost}>{tr("＋ デスクトップを追加")}</button>
         </div>
         <div className="host-list">
           {hosts.map((h) => {
@@ -1018,11 +1021,11 @@ function Home({
                     </small>
                   </div>
                   {status === "offline" || status === "kicked" ? (
-                    <button className="mini-btn" onClick={() => onReconnectHost(h.id)}>再接続</button>
+                    <button className="mini-btn" onClick={() => onReconnectHost(h.id)}>{tr("再接続")}</button>
                   ) : status === "auth-error" ? (
-                    <button className="mini-btn danger" onClick={() => onRepairHost(h)}>再ペアリング</button>
+                    <button className="mini-btn danger" onClick={() => onRepairHost(h)}>{tr("再ペアリング")}</button>
                   ) : status === "disabled" ? (
-                    <button className="mini-btn" onClick={() => onEnableHost(h.id)}>有効化</button>
+                    <button className="mini-btn" onClick={() => onEnableHost(h.id)}>{tr("有効化")}</button>
                   ) : null}
                 </div>
                 {rt?.error && status !== "online" && (
@@ -1033,17 +1036,17 @@ function Home({
           })}
         </div>
         {hosts.length > 0 && onlineCount === 0 && (
-          <p className="foot-note">接続中のデスクトップはありません。各デスクトップで AURQIS が起動すると自動で再接続されます（保持している内容はオフラインでも閲覧できます）。</p>
+          <p className="foot-note">{tr("接続中のデスクトップはありません。各デスクトップで AURQIS が起動すると自動で再接続されます（保持している内容はオフラインでも閲覧できます）。")}</p>
         )}
       </section>
 
       {hosts.length > 0 && (
-        <div className="filter-chips" role="tablist" aria-label="デスクトップで絞り込み">
+        <div className="filter-chips" role="tablist" aria-label={tr("デスクトップで絞り込み")}>
           <button
             className={`chip-btn ${effectiveFilter === "all" ? "on" : ""}`}
             onClick={() => setHostFilter("all")}
           >
-            すべて
+            {tr("すべて")}
           </button>
           {hosts.map((h) => {
             const st = runtimes[h.id]?.status ?? "offline";
@@ -1063,7 +1066,7 @@ function Home({
 
       {pendingItems.length > 0 && (
         <section>
-          <h2 className="sec-title">要対応（{pendingItems.length} 件）</h2>
+          <h2 className="sec-title">{trf("要対応（{n} 件）", { n: pendingItems.length })}</h2>
           <div className="card list-card attention-card">
             {pendingItems.map(({ host, chat, detail }) => (
               <button
@@ -1088,7 +1091,7 @@ function Home({
       )}
 
       <section>
-        <h2 className="sec-title">エージェント</h2>
+        <h2 className="sec-title">{tr("エージェント")}</h2>
         <div className="agent-grid">
           {agentCards.map(({ host, rt, agent, busy }) => (
             <button
@@ -1102,7 +1105,7 @@ function Home({
               </div>
               <strong>{agent.name}</strong>
               <span className="host-badge subtle">{host.name}</span>
-              <small className="agent-now">{busy ? "応答中…" : "待機中"}</small>
+              <small className="agent-now">{busy ? tr("応答中…") : tr("待機中")}</small>
               {agent.rateLimits?.windows?.[0] && (
                 <small
                   className={`agent-quota ${
@@ -1113,21 +1116,21 @@ function Home({
                         : ""
                   }`}
                 >
-                  残り {Math.round(agent.rateLimits.windows[0].remaining * 100)}%
+                  {trf("残り {n}%", { n: Math.round(agent.rateLimits.windows[0].remaining * 100) })}
                 </small>
               )}
             </button>
           ))}
           {agentCards.length === 0 && (
             <p className="foot-note">
-              {onlineCount > 0 ? "有効なエージェントはありません" : "デスクトップからの情報を待っています…"}
+              {onlineCount > 0 ? tr("有効なエージェントはありません") : tr("デスクトップからの情報を待っています…")}
             </p>
           )}
         </div>
       </section>
 
       <section>
-        <h2 className="sec-title">最近のスレッド</h2>
+        <h2 className="sec-title">{tr("最近のスレッド")}</h2>
         <div className="card list-card">
           {recentThreads.map(({ host, chat, preview, ts }) => (
             <button
@@ -1151,7 +1154,7 @@ function Home({
           ))}
           {recentThreads.length === 0 && (
             <div className="row">
-              <div className="row-main"><small>スレッドはまだありません</small></div>
+              <div className="row-main"><small>{tr("スレッドはまだありません")}</small></div>
             </div>
           )}
         </div>
@@ -1191,7 +1194,7 @@ function ThreadList({
 
   return (
     <main className="scroll">
-      <button className="new-chat" onClick={() => onNewThread()}>＋ 新規スレッド</button>
+      <button className="new-chat" onClick={() => onNewThread()}>{tr("＋ 新規スレッド")}</button>
       {hosts.map((h) => {
         const rt = runtimes[h.id];
         const status = rt?.status ?? (h.enabled ? "offline" : "disabled");
@@ -1214,7 +1217,7 @@ function ThreadList({
               {status === "online" ? (
                 <button className="mini-btn" onClick={() => onNewThread(h.id)}>＋</button>
               ) : status === "offline" || status === "kicked" ? (
-                <button className="mini-btn" onClick={() => onReconnectHost(h.id)}>再接続</button>
+                <button className="mini-btn" onClick={() => onReconnectHost(h.id)}>{tr("再接続")}</button>
               ) : null}
             </div>
 
@@ -1222,7 +1225,7 @@ function ThreadList({
               <div className="host-group-body">
                 {groups.map((g) => (
                   <div key={g.project?.id ?? "none"} className="proj-section">
-                    <h3 className="sec-title">{g.project ? `📁 ${g.project.name}` : "プロジェクトなし"}</h3>
+                    <h3 className="sec-title">{g.project ? `📁 ${g.project.name}` : tr("プロジェクトなし")}</h3>
                     <div className="card list-card">
                       {g.chats.map((c) => {
                         const prev = chatLastPreview(c, rt, aName);
@@ -1238,7 +1241,7 @@ function ThreadList({
                             </span>
                             <button
                               className="row-dots"
-                              aria-label="スレッドの操作"
+                              aria-label={tr("スレッドの操作")}
                               onClick={(e) => { e.stopPropagation(); onChatMenu(h.id, c); }}
                             >
                               …
@@ -1253,7 +1256,7 @@ function ThreadList({
                   <div className="card list-card">
                     <div className="row">
                       <div className="row-main">
-                        <small>{summary ? "共有スレッドはありません" : status === "online" ? "スレッドを読み込み中…" : "オフラインのためスレッドは未取得です"}</small>
+                        <small>{summary ? tr("共有スレッドはありません") : status === "online" ? tr("スレッドを読み込み中…") : tr("オフラインのためスレッドは未取得です")}</small>
                       </div>
                     </div>
                   </div>
@@ -1295,10 +1298,10 @@ function NewThreadSheet({
   return (
     <div className="sheet-bg" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        <h3 className="sheet-title">新規スレッドを作成</h3>
-        <p className="pair-note">作成先のデスクトップとプロジェクトを選んでください。参加者は既定でそのデスクトップの全エージェントになります。</p>
+        <h3 className="sheet-title">{tr("新規スレッドを作成")}</h3>
+        <p className="pair-note">{tr("作成先のデスクトップとプロジェクトを選んでください。参加者は既定でそのデスクトップの全エージェントになります。")}</p>
 
-        <div className="sheet-sec-label">1. デスクトップ</div>
+        <div className="sheet-sec-label">{tr("1. デスクトップ")}</div>
         <div className="host-pills">
           {hosts.map((h) => {
             const st = runtimes[h.id]?.status ?? "offline";
@@ -1320,7 +1323,7 @@ function NewThreadSheet({
 
         {targetHost && targetOnline ? (
           <>
-            <div className="sheet-sec-label">2. プロジェクト（{targetHost.name}）</div>
+            <div className="sheet-sec-label">{trf("2. プロジェクト（{name}）", { name: targetHost.name })}</div>
             <div className="sheet-list">
               {projects.map((p) => (
                 <button key={p.id} className="sheet-item" onClick={() => onPick(targetHost.id, p.id)}>
@@ -1329,16 +1332,16 @@ function NewThreadSheet({
                 </button>
               ))}
               <button className="sheet-item" onClick={() => onPick(targetHost.id, null)}>
-                <strong>プロジェクトなし</strong>
-                <small>既定のフォルダで作成します</small>
+                <strong>{tr("プロジェクトなし")}</strong>
+                <small>{tr("既定のフォルダで作成します")}</small>
               </button>
             </div>
           </>
         ) : (
-          <p className="pair-error">接続中のデスクトップがないため新規スレッドを作成できません。</p>
+          <p className="pair-error">{tr("接続中のデスクトップがないため新規スレッドを作成できません。")}</p>
         )}
 
-        <button className="btn-deny sheet-cancel" onClick={onClose}>キャンセル</button>
+        <button className="btn-deny sheet-cancel" onClick={onClose}>{tr("キャンセル")}</button>
       </div>
     </div>
   );
@@ -1426,9 +1429,9 @@ function ThreadView({
     const replyAgentId = replyDraft?.agentId && activePartIds.includes(replyDraft.agentId) ? replyDraft.agentId : null;
     if (replyAgentId) {
       const targetIds = [replyAgentId, ...mentionedIds.filter((id) => id !== replyAgentId)];
-      return targetIds.map((id) => agentName(id)).join("、");
+      return targetIds.map((id) => agentName(id)).join(tr("、"));
     }
-    return mentionedIds.length > 0 ? mentionedIds.map((id) => agentName(id)).join("、") : "全員";
+    return mentionedIds.length > 0 ? mentionedIds.map((id) => agentName(id)).join(tr("、")) : tr("全員");
   }, [draft, replyDraft, chat.dmAgent, chat.participants, agents, agentName]);
 
   useEffect(() => {
@@ -1483,14 +1486,14 @@ function ThreadView({
     const text = draft.trim();
     if (!text) return;
     if (!hostOnline) {
-      toast(`「${host.name}」がオフラインのため送信できません`);
+      toast(trf("「{name}」がオフラインのため送信できません", { name: host.name }));
       return;
     }
     const replyTo = replyDraft
       ? {
           msgId: replyDraft.id,
           ...(replyDraft.agentId ? { agentId: replyDraft.agentId } : {}),
-          name: replyDraft.agentId ? agentName(replyDraft.agentId) : "自分",
+          name: replyDraft.agentId ? agentName(replyDraft.agentId) : tr("自分"),
           excerpt: replyDraft.text.slice(0, 80),
         }
       : undefined;
@@ -1498,23 +1501,23 @@ function ThreadView({
       setDraft("");
       setReplyDraft(null);
     } else {
-      toast("送信できませんでした（接続を確認してください）");
+      toast(tr("送信できませんでした（接続を確認してください）"));
     }
   };
 
   return (
     <>
-      <header className="topbar">
-        <button className="back" onClick={back} aria-label="戻る">‹</button>
+      <header className="topbar thread-topbar">
+        <button className="back" onClick={back} aria-label={tr("戻る")}>‹</button>
         <div className="topbar-title">
+          <strong>{chat.title}</strong>
           <div className="topbar-title-row">
             <span className="host-badge">
               <span className={`dot ${hostDotClass(rt.status)}`} />
               {host.name}
             </span>
-            <strong>{chat.title}</strong>
+            <small>{chat.dmAgent ? tr("ダイレクト") : trf("参加者 {n} 人", { n: chat.participants.length })}</small>
           </div>
-          <small>{chat.dmAgent ? "ダイレクト" : `参加者 ${chat.participants.length} 人`}</small>
         </div>
         <StatusChip chat={chat} />
         {busyAgents.length > 0 && (
@@ -1522,10 +1525,10 @@ function ThreadView({
             className="head-btn warn"
             disabled={!hostOnline}
             onClick={() => {
-              if (send({ type: "interrupt", chatId: chat.id })) toast("割り込みを送りました");
+              if (send({ type: "interrupt", chatId: chat.id })) toast(tr("割り込みを送りました"));
             }}
           >
-            割り込み
+            {tr("割り込み")}
           </button>
         )}
         {!chat.dmAgent && (
@@ -1533,14 +1536,14 @@ function ThreadView({
             className="head-btn"
             onClick={() => { setPicked(chat.participants); setShowParts(true); }}
           >
-            参加者
+            {tr("参加者")}
           </button>
         )}
         <button
           className="head-btn"
           onClick={() => setShowInfo(true)}
         >
-          情報
+          {tr("情報")}
         </button>
         {chat.pending > 0 && <span className="unread">{chat.pending}</span>}
       </header>
@@ -1549,18 +1552,18 @@ function ThreadView({
         <div className="offline-banner">
           <span>
             {rt.status === "auth-error"
-              ? `「${host.name}」の認証が無効です。再ペアリングしてください。`
+              ? trf("「{name}」の認証が無効です。再ペアリングしてください。", { name: host.name })
               : rt.status === "kicked"
-                ? `「${host.name}」から切断されました。表示は最後に受信した内容です。`
+                ? trf("「{name}」から切断されました。表示は最後に受信した内容です。", { name: host.name })
                 : rt.status === "connecting"
-                  ? `「${host.name}」に接続中… 表示は最後に受信した内容です。`
-                  : `「${host.name}」はオフラインです。表示は最後に受信した内容です。`}
+                  ? trf("「{name}」に接続中… 表示は最後に受信した内容です。", { name: host.name })
+                  : trf("「{name}」はオフラインです。表示は最後に受信した内容です。", { name: host.name })}
           </span>
           {(rt.status === "offline" || rt.status === "kicked") && (
-            <button className="banner-btn" onClick={onReconnect}>再接続</button>
+            <button className="banner-btn" onClick={onReconnect}>{tr("再接続")}</button>
           )}
           {rt.status === "auth-error" && (
-            <button className="banner-btn" onClick={onRepair}>再ペアリング</button>
+            <button className="banner-btn" onClick={onRepair}>{tr("再ペアリング")}</button>
           )}
         </div>
       )}
@@ -1581,7 +1584,7 @@ function ThreadView({
                     className="reply-mini-btn"
                     onClick={() => { setReplyDraft(m); refocusComposer(); }}
                   >
-                    ↩ 返信
+                    {tr("↩ 返信")}
                   </button>
                   <small className="ts">{fmtTime(m.ts)}</small>
                 </div>
@@ -1603,7 +1606,7 @@ function ThreadView({
                 />
               )}
               <div className="msg-body">
-                {name && <span className="msg-name">{name}{m.kind === "policy" ? "（方針）" : ""}</span>}
+                {name && <span className="msg-name">{name}{m.kind === "policy" ? tr("（方針）") : ""}</span>}
                 {m.kind === "approval" && m.approval ? (
                   <ApprovalCard chatId={chat.id} m={m} agentName={name} hostOnline={hostOnline} send={send} />
                 ) : m.kind === "changes" && m.changes ? (
@@ -1645,7 +1648,7 @@ function ThreadView({
                       className="reply-mini-btn"
                       onClick={() => { setReplyDraft(m); refocusComposer(); }}
                     >
-                      ↩ 返信
+                      {tr("↩ 返信")}
                     </button>
                   )}
                 </div>
@@ -1654,24 +1657,25 @@ function ThreadView({
           );
         })}
         {busyAgents.length > 0 && (
-          <p className="sys-note">{busyAgents.map((id) => agentName(id)).join("、")} が応答中…</p>
+          <p className="sys-note">{trf("{name} が応答中…", { name: busyAgents.map((id) => agentName(id)).join(tr("、")) })}</p>
         )}
         {msgs.length === 0 && (
           <p className="foot-note">
             {hostOnline && !(chat.id in rt.messagesByChat)
-              ? "メッセージを読み込んでいます…"
-              : "メッセージはまだありません"}
+              ? tr("メッセージを読み込んでいます…")
+              : tr("メッセージはまだありません")}
           </p>
         )}
       </main>
 
       <div className="composer-wrap">
+        {!atBottom && <button className="jump-latest" onClick={jumpLatest}>{tr("↓ 最新へ")}</button>}
         {chat.awaitingDecision && (
           <div className="decision-banner" role="status">
             <div className="decision-banner-main">
-              <span className="decision-banner-badge">要決定</span>
+              <span className="decision-banner-badge">{tr("要決定")}</span>
               <span className="decision-banner-text">
-                オーナーの判断待ち（{agentName(chat.awaitingDecision.byAgentId)}）：{chat.awaitingDecision.summary}
+                {trf("オーナーの判断待ち（{name}）：{summary}", { name: agentName(chat.awaitingDecision.byAgentId), summary: chat.awaitingDecision.summary })}
               </span>
             </div>
             {hostOnline && (
@@ -1689,7 +1693,7 @@ function ThreadView({
         {replyDraft && (
           <div className="reply-bar">
             <span className="reply-bar-text">
-              ↩ {replyDraft.agentId ? agentName(replyDraft.agentId) : "自分"} への返信：{replyDraft.text.slice(0, 60)}
+              {trf("↩ {name} への返信：{v}", { name: replyDraft.agentId ? agentName(replyDraft.agentId) : tr("自分"), v: replyDraft.text.slice(0, 60) })}
             </span>
             <button className="banner-btn" onClick={() => setReplyDraft(null)}>✕</button>
           </div>
@@ -1709,13 +1713,13 @@ function ThreadView({
             ))}
           </div>
         )}
-        <div className="recipients">送信先（{host.name}）：{recipients}</div>
+        <div className="recipients">{trf("送信先（{name}）：{recipients}", { name: host.name, recipients })}</div>
         <div className="composer pill">
           <textarea
             ref={taRef}
             value={draft}
             rows={1}
-            placeholder={hostOnline ? "メッセージを入力（@で宛先指定）" : "オフラインのため読み取り専用"}
+            placeholder={hostOnline ? tr("メッセージを入力（@で宛先指定）") : tr("オフラインのため読み取り専用")}
             onChange={(e) => { setDraft(e.target.value); setMentionIdx(0); }}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; lastComposeEndRef.current = Date.now(); }}
@@ -1736,13 +1740,11 @@ function ThreadView({
         </div>
       </div>
 
-      {!atBottom && <button className="jump-latest" onClick={jumpLatest}>↓ 最新へ</button>}
-
       {showParts && (
         <div className="sheet-bg" onClick={() => setShowParts(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 className="sheet-title">スレッドの参加者（{host.name}）</h3>
-            <p className="pair-note">このスレッドの新着通知は、参加しているエージェントにだけ届きます。</p>
+            <h3 className="sheet-title">{trf("スレッドの参加者（{name}）", { name: host.name })}</h3>
+            <p className="pair-note">{tr("このスレッドの新着通知は、参加しているエージェントにだけ届きます。")}</p>
             <div className="sheet-list">
               {agents.map((a) => (
                 <button
@@ -1756,29 +1758,29 @@ function ThreadView({
                   <span className="part-name">
                     <strong>{a.name}</strong>
                     {a.solo ? (
-                      <small>単独利用のみ（単独でだけ参加できます）</small>
+                      <small>{tr("単独利用のみ（単独でだけ参加できます）")}</small>
                     ) : a.off ? (
-                      <small>設定で OFF 中</small>
+                      <small>{tr("設定で OFF 中")}</small>
                     ) : null}
                   </span>
                 </button>
               ))}
             </div>
             <div className="sheet-actions">
-              <button className="btn-deny" onClick={() => setShowParts(false)}>キャンセル</button>
+              <button className="btn-deny" onClick={() => setShowParts(false)}>{tr("キャンセル")}</button>
               <button
                 className="btn-allow"
                 disabled={picked.length === 0 || !hostOnline}
                 onClick={() => {
                   if (send({ type: "set-participants", chatId: chat.id, participants: picked })) {
                     setShowParts(false);
-                    toast("参加者を変更しました");
+                    toast(tr("参加者を変更しました"));
                   } else {
-                    toast("送信できませんでした（接続を確認してください）");
+                    toast(tr("送信できませんでした（接続を確認してください）"));
                   }
                 }}
               >
-                保存
+                {tr("保存")}
               </button>
             </div>
           </div>
@@ -1788,10 +1790,10 @@ function ThreadView({
       {showInfo && (() => {
         const eff = rt.summary?.contextEfficiency?.[chat.id];
         const totalDel = eff ? eff.deltaDeliveries + eff.fullDeliveries : 0;
-        const deltaPct = totalDel > 0 ? `${Math.round((eff!.deltaDeliveries / totalDel) * 1000) / 10}%` : "未計測";
+        const deltaPct = totalDel > 0 ? `${Math.round((eff!.deltaDeliveries / totalDel) * 1000) / 10}%` : tr("未計測");
         const savedPct = eff && eff.estimatedFullChars > 0
           ? `${Math.round((eff.savedChars / eff.estimatedFullChars) * 1000) / 10}%`
-          : "未計測";
+          : tr("未計測");
         const memberIds = chat.dmAgent ? [chat.dmAgent] : chat.participants;
         const sessionSet = new Set(chat.sessionAgents ?? []);
         const canResetAll =
@@ -1801,43 +1803,36 @@ function ThreadView({
         return (
           <div className="sheet-bg" onClick={() => setShowInfo(false)}>
             <div className="sheet info-sheet" onClick={(e) => e.stopPropagation()}>
-              <h3 className="sheet-title">スレッド情報（{host.name}）</h3>
+              <h3 className="sheet-title">{trf("スレッド情報（{name}）", { name: host.name })}</h3>
 
               {!chat.dmAgent && (
                 <div className="info-sheet-sec">
-                  <div className="info-sheet-head">コンテキスト効率化</div>
+                  <div className="info-sheet-head">{tr("コンテキスト効率化")}</div>
                   {totalDel > 0 && eff ? (
                     <div className="eff-card">
                       <div className="eff-row">
-                        <span>デルタ配信率</span>
+                        <span>{tr("デルタ配信率")}</span>
                         <strong>{deltaPct}（{eff.deltaDeliveries} / {totalDel}）</strong>
                       </div>
                       <div className="eff-row">
-                        <span>推定削減量</span>
-                        <strong>{eff.savedChars.toLocaleString()} 文字（{savedPct}）</strong>
+                        <span>{tr("推定削減量")}</span>
+                        <strong>{trf("{n} 文字（{savedPct}）", { n: eff.savedChars.toLocaleString(), savedPct })}</strong>
                       </div>
                       <div className="eff-sub">
-                        定型ロール省略 {eff.compactRoleOmissions} 回 / フル配信 {eff.fullDeliveries} 回
+                        {trf("定型ロール省略 {n} 回 / フル配信 {n2} 回", { n: eff.compactRoleOmissions, n2: eff.fullDeliveries })}
                       </div>
                     </div>
                   ) : (
-                    <p className="pair-note">2 ターン目以降の未読差分配信が行われると計測されます。</p>
+                    <p className="pair-note">{tr("2 ターン目以降の未読差分配信が行われると計測されます。")}</p>
                   )}
                 </div>
               )}
 
-              {!chat.dmAgent && chat.threadSummary && (
-                <div className="info-sheet-sec">
-                  <div className="info-sheet-head">スレッド要約（司書メモリ）</div>
-                  <p className="pair-note">{chat.threadSummary}</p>
-                </div>
-              )}
-
               {!chat.dmAgent && (
                 <div className="info-sheet-sec">
-                  <div className="info-sheet-head">確定事項（Decision Log）</div>
+                  <div className="info-sheet-head">{tr("確定事項（Decision Log）")}</div>
                   {(chat.decisionLog ?? []).length === 0 ? (
-                    <p className="pair-note">[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。</p>
+                    <p className="pair-note">{tr("[[decision]] への回答や [[pin:...]] で自動記録されます。")}</p>
                   ) : (
                     <ol className="m-decision-list">
                       {(chat.decisionLog ?? []).map((item, idx) => (
@@ -1857,7 +1852,7 @@ function ThreadView({
                                   }
                                 }}
                               >
-                                保存
+                                {tr("保存")}
                               </button>
                               <button className="banner-btn" onClick={() => setEditingDecisionIdx(null)}>✕</button>
                             </div>
@@ -1870,7 +1865,7 @@ function ThreadView({
                                     className="banner-btn"
                                     onClick={() => { setEditingDecisionIdx(idx); setEditingDecisionText(item); }}
                                   >
-                                    編集
+                                    {tr("編集")}
                                   </button>
                                   <button
                                     className="banner-btn"
@@ -1879,7 +1874,7 @@ function ThreadView({
                                       send({ type: "decision-log", chatId: chat.id, action: "remove", index: idx });
                                     }}
                                   >
-                                    削除
+                                    {tr("削除")}
                                   </button>
                                 </span>
                               )}
@@ -1893,7 +1888,7 @@ function ThreadView({
                     <div className="m-decision-add">
                       <input
                         value={decisionDraft}
-                        placeholder="確定事項を手動追加…"
+                        placeholder={tr("確定事項を手動追加…")}
                         onChange={(e) => setDecisionDraft(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && decisionDraft.trim()) {
@@ -1913,7 +1908,7 @@ function ThreadView({
                           }
                         }}
                       >
-                        追加
+                        {tr("追加")}
                       </button>
                     </div>
                   )}
@@ -1922,17 +1917,17 @@ function ThreadView({
 
               <div className="info-sheet-sec">
                 <div className="info-sheet-head info-sheet-head-row">
-                  <span>セッション管理</span>
+                  <span>{tr("セッション管理")}</span>
                   {canResetAll && (
                     <button
                       className="banner-btn"
                       onClick={() => {
                         if (send({ type: "reset-sessions", chatId: chat.id, agentIds: memberIds })) {
-                          toast("待機中のセッションをリセットしました");
+                          toast(tr("待機中のセッションをリセットしました"));
                         }
                       }}
                     >
-                      待機中を全員リセット
+                      {tr("待機中を全員リセット")}
                     </button>
                   )}
                 </div>
@@ -1944,7 +1939,7 @@ function ThreadView({
                       <div key={id} className="m-session-row">
                         <span className="m-session-name">
                           <strong>{agentName(id)}</strong>
-                          <small>{isBusy ? "応答中" : hasSession ? "セッションあり" : "未開始"}</small>
+                          <small>{isBusy ? tr("応答中") : hasSession ? tr("セッションあり") : tr("未開始")}</small>
                         </span>
                         {hasSession && (
                           <button
@@ -1952,11 +1947,11 @@ function ThreadView({
                             disabled={!hostOnline || isBusy}
                             onClick={() => {
                               if (send({ type: "reset-sessions", chatId: chat.id, agentIds: [id] })) {
-                                toast(`${agentName(id)} のセッションをリセットしました`);
+                                toast(trf("{name} のセッションをリセットしました", { name: agentName(id) }));
                               }
                             }}
                           >
-                            リセット
+                            {tr("リセット")}
                           </button>
                         )}
                       </div>
@@ -1966,7 +1961,7 @@ function ThreadView({
               </div>
 
               <div className="sheet-actions">
-                <button className="btn-deny" onClick={() => setShowInfo(false)}>閉じる</button>
+                <button className="btn-deny" onClick={() => setShowInfo(false)}>{tr("閉じる")}</button>
               </div>
             </div>
           </div>
@@ -1987,9 +1982,9 @@ function ThreadView({
 function IconSizePicker() {
   const { name } = useIconSize();
   const opts: { id: IconSizeName; label: string }[] = [
-    { id: "s", label: "小" },
-    { id: "m", label: "標準" },
-    { id: "l", label: "大" },
+    { id: "s", label: tr("小") },
+    { id: "m", label: tr("標準") },
+    { id: "l", label: tr("大") },
   ];
   return (
     <div className="seg">
@@ -1999,6 +1994,62 @@ function IconSizePicker() {
         </button>
       ))}
     </div>
+  );
+}
+
+const PUSH_KINDS = [["waiting", "承認や確認が必要になったとき"], ["finished", "スレッドの応答が終わったとき"]] as const;
+
+function PushSettings({ manager, toast }: { manager: MultiHostManager; toast: (s: string) => void }) {
+  const [prefs, setPrefs] = useState(readPushPrefs);
+  const [working, setWorking] = useState(false);
+  const blocker = pushBlocker();
+
+  useEffect(() => manager.onPushResult((ev) => {
+    if (!ev.ok) toast(ev.error ?? tr("通知を登録できませんでした"));
+  }), [manager, toast]);
+
+  const run = (job: () => Promise<unknown>) => {
+    setWorking(true);
+    void job()
+      .catch((e: unknown) => toast(e instanceof Error && e.message ? e.message : tr("通知を登録できませんでした")))
+      .finally(() => { setPrefs(readPushPrefs()); setWorking(false); });
+  };
+
+  return (
+    <section>
+      <h2 className="sec-title">{tr("プッシュ通知")}</h2>
+      <div className="card list-card">
+        <label className="row">
+          <div className="row-main">
+            <strong>{tr("この端末に通知する")}</strong>
+            <small>{blocker ?? tr("アプリを閉じていても届きます。デスクトップの AURQIS が前面にあるあいだは送りません。")}</small>
+          </div>
+          <span className="switch-wrap">
+            <input
+              type="checkbox"
+              checked={!!prefs}
+              disabled={working || (!prefs && !!blocker)}
+              onChange={(e) => run(e.target.checked
+                ? async () => {
+                  if (await enablePush(manager) === 0) toast(tr("次にデスクトップへつながったときに登録します"));
+                }
+                : () => disablePush(manager))}
+            />
+          </span>
+        </label>
+        {prefs && PUSH_KINDS.map(([kind, label]) => (
+          <label className="row" key={kind}>
+            <div className="row-main"><strong>{tr(label)}</strong></div>
+            <span className="switch-wrap">
+              <input type="checkbox" checked={prefs[kind]} disabled={working} onChange={(e) => run(() => updatePush(manager, { [kind]: e.target.checked }))} />
+            </span>
+          </label>
+        ))}
+      </div>
+      <p className="pair-note">
+        {tr("通知はブラウザ提供元の配信サービスを通りますが、内容は暗号化され、この端末でしか読めません。")}
+      </p>
+    </section>
   );
 }
 
@@ -2044,8 +2095,8 @@ function Settings({
     <main className="scroll">
       <section>
         <div className="sec-head">
-          <h2 className="sec-title">接続先デスクトップ</h2>
-          <button className="mini-btn accent" onClick={onAddHost}>＋ デスクトップを追加</button>
+          <h2 className="sec-title">{tr("接続先デスクトップ")}</h2>
+          <button className="mini-btn accent" onClick={onAddHost}>{tr("＋ デスクトップを追加")}</button>
         </div>
         <div className="card list-card">
           {hosts.map((h) => {
@@ -2062,9 +2113,9 @@ function Settings({
                       {osLabel && <span className="os-badge">{osLabel}</span>}
                     </div>
                     <small>{hostStatusLabel(status)} ・ {h.wsUrl}</small>
-                    <small>端末名：{h.deviceName}</small>
+                    <small>{trf("端末名：{v}", { v: h.deviceName })}</small>
                   </div>
-                  <label className="switch-wrap" title={h.enabled ? "接続を有効" : "無効"}>
+                  <label className="switch-wrap" title={h.enabled ? tr("接続を有効") : tr("無効")}>
                     <input
                       type="checkbox"
                       checked={h.enabled}
@@ -2077,40 +2128,41 @@ function Settings({
                 )}
                 <div className="host-set-actions">
                   {(status === "offline" || status === "kicked") && (
-                    <button className="mini-btn" onClick={() => manager.reconnectHost(h.id)}>再接続</button>
+                    <button className="mini-btn" onClick={() => manager.reconnectHost(h.id)}>{tr("再接続")}</button>
                   )}
                   {status === "auth-error" && (
-                    <button className="mini-btn danger" onClick={() => onRepairHost(h)}>再ペアリング</button>
+                    <button className="mini-btn danger" onClick={() => onRepairHost(h)}>{tr("再ペアリング")}</button>
                   )}
                   <button
                     className="mini-btn"
                     onClick={() => setRenamingHost({ id: h.id, draft: h.name })}
                   >
-                    名前変更
+                    {tr("名前変更")}
                   </button>
                   <button
                     className="mini-btn danger"
                     onClick={() => {
-                      if (window.confirm(`「${h.name}」のペアリング設定を削除しますか？`)) {
+                      if (window.confirm(trf("「{name}」のペアリング設定を削除しますか？", { name: h.name }))) {
                         manager.removeHost(h.id);
-                        toast(`「${h.name}」を削除しました`);
+                        void rotatePush(manager).catch(() => undefined);
+                        toast(trf("「{name}」を削除しました", { name: h.name }));
                       }
                     }}
                   >
-                    削除
+                    {tr("削除")}
                   </button>
                 </div>
               </div>
             );
           })}
           {hosts.length === 0 && (
-            <div className="row"><div className="row-main"><small>デスクトップはまだ登録されていません</small></div></div>
+            <div className="row"><div className="row-main"><small>{tr("デスクトップはまだ登録されていません")}</small></div></div>
           )}
         </div>
       </section>
 
       <section>
-        <h2 className="sec-title">テーマ</h2>
+        <h2 className="sec-title">{tr("テーマ")}</h2>
         <div className="card list-card theme-grid">
           {THEMES.map((t) => (
             <button
@@ -2120,27 +2172,39 @@ function Settings({
               onClick={() => setTheme(t.id)}
             >
               <span className="swatch" />
-              <span>{t.name}</span>
+              <span>{tr(t.name)}</span>
             </button>
           ))}
         </div>
       </section>
 
       <section>
-        <h2 className="sec-title">表示</h2>
+        <h2 className="sec-title">{tr("表示")}</h2>
         <div className="card list-card">
           <div className="row">
             <div className="row-main">
-              <strong>エージェントのアイコンサイズ</strong>
-              <small>チャットや一覧のアイコンの大きさ</small>
+              <strong>{tr("エージェントのアイコンサイズ")}</strong>
+              <small>{tr("チャットや一覧のアイコンの大きさ")}</small>
             </div>
             <IconSizePicker />
+          </div>
+          <div className="row">
+            <div className="row-main">
+              <strong>{tr("表示言語")}</strong>
+            </div>
+            <select aria-label={tr("表示言語")} value={readLangPref()} onChange={(e) => saveLangPref(e.target.value as LangPref)}>
+              <option value="auto">{tr("端末の設定に合わせる")}</option>
+              <option value="ja">日本語</option>
+              <option value="en">English</option>
+            </select>
           </div>
         </div>
       </section>
 
+      <PushSettings manager={manager} toast={toast} />
+
       <section>
-        <h2 className="sec-title">エージェント設定</h2>
+        <h2 className="sec-title">{tr("エージェント設定")}</h2>
         {hosts.length > 0 && (
           <div className="host-pills settings-host-pills">
             {hosts.map((h) => {
@@ -2178,7 +2242,7 @@ function Settings({
                     <small>@{a.id}</small>
                     <div className="row-actions">
                       <label className="mini-btn">
-                        アイコン変更
+                        {tr("アイコン変更")}
                         <input
                           type="file"
                           accept="image/*"
@@ -2192,7 +2256,7 @@ function Settings({
                       </label>
                       {overrides[a.id] && (
                         <button className="mini-btn" onClick={() => setAvatarOverride(a.id, null)}>
-                          既定に戻す
+                          {tr("既定に戻す")}
                         </button>
                       )}
                     </div>
@@ -2200,7 +2264,7 @@ function Settings({
                 </div>
                 <div className="agent-set">
                   <label className="set-row">
-                    <span>有効</span>
+                    <span>{tr("有効")}</span>
                     <input
                       type="checkbox"
                       checked={!a.off}
@@ -2209,7 +2273,7 @@ function Settings({
                     />
                   </label>
                   <div className="set-row">
-                    <span>表示名</span>
+                    <span>{tr("表示名")}</span>
                     <input
                       type="text"
                       value={nameDrafts[keyPrefix] ?? (a.baseName && a.name !== a.baseName ? a.name : "")}
@@ -2225,18 +2289,18 @@ function Settings({
                         setNameDrafts((p) => { const n = { ...p }; delete n[keyPrefix]; return n; });
                       }}
                     >
-                      保存
+                      {tr("保存")}
                     </button>
                   </div>
                   {(a.models ?? []).length > 0 && (
                     <div className="set-row">
-                      <span>モデル</span>
+                      <span>{tr("モデル")}</span>
                       <select
                         value={a.model ?? ""}
                         disabled={!activeOnline}
                         onChange={(e) => sendToSelected({ type: "agent-settings", agentId: a.id, model: e.target.value || null, effort: null })}
                       >
-                        <option value="">アダプター既定</option>
+                        <option value="">{tr("アダプター既定")}</option>
                         {(a.models ?? []).map((m) => (
                           <option key={m.id} value={m.id}>{m.label || m.id}</option>
                         ))}
@@ -2258,15 +2322,15 @@ function Settings({
                     </div>
                   )}
                   <div className="set-row">
-                    <span>承認</span>
+                    <span>{tr("承認")}</span>
                     <select
                       value={a.approval ?? "ask"}
                       disabled={!activeOnline}
                       onChange={(e) => sendToSelected({ type: "agent-settings", agentId: a.id, approval: e.target.value })}
                     >
-                      <option value="ask">毎回確認</option>
-                      <option value="auto-files">ファイル変更は自動</option>
-                      <option value="auto-all">すべて自動</option>
+                      <option value="ask">{tr("毎回確認")}</option>
+                      <option value="auto-files">{tr("ファイル変更は自動")}</option>
+                      <option value="auto-all">{tr("すべて自動")}</option>
                     </select>
                   </div>
                   {(a.credentials ?? []).map((c) => {
@@ -2277,7 +2341,7 @@ function Settings({
                         <input
                           type={c.secret ? "password" : "text"}
                           value={credDrafts[ck] ?? ""}
-                          placeholder={c.set ? "設定済み（変更時のみ入力）" : "未設定"}
+                          placeholder={c.set ? tr("設定済み（変更時のみ入力）") : tr("未設定")}
                           disabled={!activeOnline}
                           onChange={(e) => setCredDrafts((p) => ({ ...p, [ck]: e.target.value }))}
                         />
@@ -2291,10 +2355,10 @@ function Settings({
                               values: { [c.key]: (credDrafts[ck] ?? "").trim() },
                             });
                             setCredDrafts((p) => { const n = { ...p }; delete n[ck]; return n; });
-                            toast("認証情報を送信しました");
+                            toast(tr("認証情報を送信しました"));
                           }}
                         >
-                          保存
+                          {tr("保存")}
                         </button>
                         {c.set && (
                           <button
@@ -2302,10 +2366,10 @@ function Settings({
                             disabled={!activeOnline}
                             onClick={() => {
                               sendToSelected({ type: "adapter-credentials", agentId: a.id, values: { [c.key]: "" } });
-                              toast("認証情報を削除しました");
+                              toast(tr("認証情報を削除しました"));
                             }}
                           >
-                            削除
+                            {tr("削除")}
                           </button>
                         )}
                       </div>
@@ -2318,23 +2382,23 @@ function Settings({
           {agents.length === 0 && (
             <div className="row">
               <div className="row-main">
-                <small>{activeOnline ? "エージェントがありません" : "オンラインのデスクトップを選ぶとエージェント設定を変更できます"}</small>
+                <small>{activeOnline ? tr("エージェントがありません") : tr("オンラインのデスクトップを選ぶとエージェント設定を変更できます")}</small>
               </div>
             </div>
           )}
         </div>
         <p className="pair-note">
-          エージェント設定は選択したデスクトップと同期されます。APIキーの値はデスクトップ側にだけ保存され、ここには設定済みかどうかだけが表示されます。
+          {tr("エージェント設定は選択したデスクトップと同期されます。APIキーの値はデスクトップ側にだけ保存され、ここには設定済みかどうかだけが表示されます。")}
         </p>
       </section>
 
       <section>
-        <h2 className="sec-title">このアプリについて</h2>
+        <h2 className="sec-title">{tr("このアプリについて")}</h2>
         <div className="card list-card">
           <div className="row">
             <div className="row-main">
-              <strong>AURQIS モバイル</strong>
-              <small>バージョン 1.0.0（Tailnet マルチデスクトップ直接接続対応）</small>
+              <strong>{tr("AURQIS モバイル")}</strong>
+              <small>{tr("バージョン 1.0.0（Tailnet マルチデスクトップ直接接続対応）")}</small>
             </div>
           </div>
         </div>
@@ -2343,7 +2407,7 @@ function Settings({
       {renamingHost && (
         <div className="sheet-bg" onClick={() => setRenamingHost(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 className="sheet-title">デスクトップ名の変更</h3>
+            <h3 className="sheet-title">{tr("デスクトップ名の変更")}</h3>
             <input
               className="pair-input rename-input"
               value={renamingHost.draft}
@@ -2352,17 +2416,17 @@ function Settings({
               autoFocus
             />
             <div className="sheet-actions">
-              <button className="btn-deny" onClick={() => setRenamingHost(null)}>キャンセル</button>
+              <button className="btn-deny" onClick={() => setRenamingHost(null)}>{tr("キャンセル")}</button>
               <button
                 className="btn-allow"
                 disabled={!renamingHost.draft.trim()}
                 onClick={() => {
                   manager.renameHost(renamingHost.id, renamingHost.draft);
                   setRenamingHost(null);
-                  toast("名前を変更しました");
+                  toast(tr("名前を変更しました"));
                 }}
               >
-                保存
+                {tr("保存")}
               </button>
             </div>
           </div>
@@ -2430,21 +2494,21 @@ function SideNav({
         <span className="logo">A</span>
         <div className="topbar-title">
           <strong>AURQIS</strong>
-          <small>{hosts.length === 0 ? "未接続" : onlineCount > 0 ? `${onlineCount}/${hosts.length} 台接続中` : "すべてオフライン"}</small>
+          <small>{hosts.length === 0 ? tr("未接続") : onlineCount > 0 ? trf("{online}/{n} 台接続中", { online: onlineCount, n: hosts.length }) : tr("すべてオフライン")}</small>
         </div>
       </div>
 
       <div className="drawer-list">
         <button className="drawer-row drawer-new" onClick={() => onNewThread()}>
           <span className="drawer-row-main">
-            <strong>＋ 新規スレッド</strong>
-            <small>デスクトップとプロジェクトを選択</small>
+            <strong>{tr("＋ 新規スレッド")}</strong>
+            <small>{tr("デスクトップとプロジェクトを選択")}</small>
           </span>
         </button>
         <button className="drawer-row drawer-new" onClick={onAddHost}>
           <span className="drawer-row-main">
-            <strong>＋ デスクトップを追加</strong>
-            <small>新しいマシンをペアリング</small>
+            <strong>{tr("＋ デスクトップを追加")}</strong>
+            <small>{tr("新しいマシンをペアリング")}</small>
           </span>
         </button>
       </div>
@@ -2474,7 +2538,7 @@ function SideNav({
                 {agents.length > 0 && (
                   <>
                     <h4 className="drawer-subsec clickable" onClick={() => toggleSub(`${h.id}:agents`)}>
-                      エージェント <span className="chev">{dmOpen ? "▾" : "▸"}</span>
+                      {tr("エージェント")}{" "}<span className="chev">{dmOpen ? "▾" : "▸"}</span>
                     </h4>
                     {dmOpen && (
                       <div className="drawer-list">
@@ -2490,7 +2554,7 @@ function SideNav({
                               <Avatar agentId={a.id} name={a.name} avatars={rt?.avatars} frames={rt?.avatarFrames} agents={rt?.summary?.agents} />
                               <span className="drawer-row-main">
                                 <strong>{a.name}</strong>
-                                <small>{hasDm ? "DMを開く" : "DMを始める"}</small>
+                                <small>{hasDm ? tr("DMを開く") : tr("DMを始める")}</small>
                               </span>
                               {isBusy && <span className="dot on" />}
                             </button>
@@ -2507,7 +2571,7 @@ function SideNav({
                   return (
                     <div key={key}>
                       <h4 className="drawer-subsec clickable" onClick={() => toggleSub(key)}>
-                        {g.project ? `📁 ${g.project.name}` : "プロジェクトなし"}{" "}
+                        {g.project ? `📁 ${g.project.name}` : tr("プロジェクトなし")}{" "}
                         <span className="chev">{open ? "▾" : "▸"}</span>
                       </h4>
                       {open && (
@@ -2522,13 +2586,13 @@ function SideNav({
                               >
                                 <span className="drawer-row-main">
                                   <strong>{c.title}</strong>
-                                  <small>参加者 {c.participants.length} 人</small>
+                                  <small>{trf("参加者 {n} 人", { n: c.participants.length })}</small>
                                 </span>
                                 <StatusChip chat={c} list />
                                 {c.pending > 0 && <span className="unread">{c.pending}</span>}
                                 <button
                                   className="row-dots"
-                                  aria-label="スレッドの操作"
+                                  aria-label={tr("スレッドの操作")}
                                   onClick={(e) => { e.stopPropagation(); onChatMenu(h.id, c); }}
                                 >
                                   …
@@ -2547,16 +2611,16 @@ function SideNav({
         );
       })}
 
-      <h3 className="drawer-sec">メニュー</h3>
+      <h3 className="drawer-sec">{tr("メニュー")}</h3>
       <div className="drawer-list">
         <button className={`drawer-row ${!selection && tab === "home" ? "on" : ""}`} onClick={() => onTab("home")}>
-          <span className="drawer-row-main"><strong>ホーム</strong></span>
+          <span className="drawer-row-main"><strong>{tr("ホーム")}</strong></span>
         </button>
         <button className={`drawer-row ${!selection && tab === "chat" ? "on" : ""}`} onClick={() => onTab("chat")}>
-          <span className="drawer-row-main"><strong>チャット</strong></span>
+          <span className="drawer-row-main"><strong>{tr("チャット")}</strong></span>
         </button>
         <button className={`drawer-row ${!selection && tab === "settings" ? "on" : ""}`} onClick={() => onTab("settings")}>
-          <span className="drawer-row-main"><strong>設定</strong></span>
+          <span className="drawer-row-main"><strong>{tr("設定")}</strong></span>
         </button>
       </div>
     </>
@@ -2598,11 +2662,11 @@ function App() {
   const pendingCreateRef = useRef(pendingCreate);
   pendingCreateRef.current = pendingCreate;
 
-  const toast = (s: string) => {
+  const toast = useCallback((s: string) => {
     setToastMsg(s);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMsg(""), 2600);
-  };
+  }, []);
 
   const setTheme = (t: string) => {
     setThemeState(t);
@@ -2616,6 +2680,7 @@ function App() {
 
   // Start concurrent WebSocket connections for all enabled hosts.
   useEffect(() => {
+    const stopPushSync = startPushSync(manager);
     manager.start();
     const unsubCreated = manager.onChatCreated((ev) => {
       const cur = pendingCreateRef.current;
@@ -2627,6 +2692,7 @@ function App() {
     });
     return () => {
       unsubCreated();
+      stopPushSync();
       manager.destroy();
     };
   }, [manager]);
@@ -2641,6 +2707,24 @@ function App() {
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+  }, [manager]);
+
+  // A tapped notification names the desktop by its own id, not by this phone's entry for it.
+  useEffect(() => {
+    const open = (req: OpenRequest | null) => {
+      const host = req && manager.getSnapshot().hosts.find((h) => h.hostId === req.hostId);
+      if (!host) return;
+      setDrawer(false);
+      setSelection({ hostId: host.id, chatId: req.chatId });
+      setTab("chat");
+    };
+    open(takeOpenRequest());
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; hostId?: unknown; chatId?: unknown } | null;
+      if (d?.type === "open-chat" && typeof d.hostId === "string" && typeof d.chatId === "string") open({ hostId: d.hostId, chatId: d.chatId });
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
   }, [manager]);
 
   // Keep manager's chat.subscribe / chat.unsubscribe synced with active selection.
@@ -2696,14 +2780,14 @@ function App() {
       return;
     }
     if (rt?.status !== "online") {
-      toast("このデスクトップはオフラインのため DM を作成できません");
+      toast(tr("このデスクトップはオフラインのため DM を作成できません"));
       return;
     }
     if (manager.send(hostId, { type: "open-dm", agentId })) {
       setPendingDm({ hostId, agentId });
-      toast("DMを作成しています…");
+      toast(tr("DMを作成しています…"));
     } else {
-      toast("デスクトップに接続できていません");
+      toast(tr("デスクトップに接続できていません"));
     }
   };
 
@@ -2712,16 +2796,16 @@ function App() {
     setDrawer(false);
     const rt = runtimes[hostId];
     if (rt?.status !== "online") {
-      toast("デスクトップがオフラインのため作成できません");
+      toast(tr("デスクトップがオフラインのため作成できません"));
       return;
     }
     const requestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const knownIds = new Set((rt.summary?.chats ?? []).map((c) => c.id));
     if (manager.send(hostId, { type: "create-chat", projectId, requestId })) {
       setPendingCreate({ hostId, requestId, knownIds });
-      toast("スレッドを作成しています…");
+      toast(tr("スレッドを作成しています…"));
     } else {
-      toast("送信できませんでした（接続を確認してください）");
+      toast(tr("送信できませんでした（接続を確認してください）"));
     }
   };
 
@@ -2753,10 +2837,10 @@ function App() {
   const onlineCount = hosts.filter((h) => runtimes[h.id]?.status === "online").length;
   const headerChipLabel =
     hosts.length === 0
-      ? "未登録"
+      ? tr("未登録")
       : onlineCount > 0
-        ? `${onlineCount}/${hosts.length} 接続中`
-        : "すべてオフライン";
+        ? trf("{online}/{n} 接続中", { online: onlineCount, n: hosts.length })
+        : tr("すべてオフライン");
 
   if (hosts.length === 0) {
     return (
@@ -2764,25 +2848,25 @@ function App() {
         <header className="topbar">
           <span className="logo">A</span>
           <div className="topbar-title">
-            <strong>デスクトップを追加</strong>
+            <strong>{tr("デスクトップを追加")}</strong>
             <small>AURQIS</small>
           </div>
         </header>
         <main className="scroll">
           {legacyVisible && <LegacyMigrationNotice onDismiss={dismissLegacy} />}
           <section className="card pair-card">
-            <h2 className="sec-title">デスクトップとペアリング</h2>
+            <h2 className="sec-title">{tr("デスクトップとペアリング")}</h2>
             <PairHostForm
               initialPrefill={inlinePrefill}
               manager={manager}
               onSuccess={(saved) => {
                 setInlinePrefill(null);
-                toast(`「${saved.name}」とペアリングしました`);
+                toast(trf("「{name}」とペアリングしました", { name: saved.name }));
               }}
             />
           </section>
           <p className="foot-note">
-            複数台のデスクトップを登録すると、ホームやサイドバーに統合して表示できます。オフライン中も最後に受信したスレッドを確認できます。
+            {tr("複数台のデスクトップを登録すると、ホームやサイドバーに統合して表示できます。オフライン中も最後に受信したスレッドを確認できます。")}
           </p>
         </main>
         {toastMsg && <div className="toast">{toastMsg}</div>}
@@ -2825,7 +2909,7 @@ function App() {
           ) : (
             <>
               <header className="topbar">
-                <button className="burger" onClick={() => setDrawer(true)} aria-label="メニュー">
+                <button className="burger" onClick={() => setDrawer(true)} aria-label={tr("メニュー")}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
                     <path d="M4 7h16" />
                     <path d="M4 12h16" />
@@ -2834,7 +2918,7 @@ function App() {
                 </button>
                 <span className="logo">A</span>
                 <div className="topbar-title">
-                  <strong>{tab === "home" ? "ホーム" : tab === "chat" ? "チャット" : "設定"}</strong>
+                  <strong>{tab === "home" ? tr("ホーム") : tab === "chat" ? tr("チャット") : tr("設定")}</strong>
                   <small>AURQIS</small>
                 </div>
                 <span className={`preview-chip ${onlineCount > 0 ? "on" : ""}`}>{headerChipLabel}</span>
@@ -2917,13 +3001,13 @@ function App() {
       {pairSheet && (
         <div className="sheet-bg" onClick={() => setPairSheet(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 className="sheet-title">デスクトップを追加・ペアリング</h3>
+            <h3 className="sheet-title">{tr("デスクトップを追加・ペアリング")}</h3>
             <PairHostForm
               initialPrefill={pairSheet}
               manager={manager}
               onSuccess={(saved) => {
                 setPairSheet(null);
-                toast(`「${saved.name}」とペアリングしました`);
+                toast(trf("「{name}」とペアリングしました", { name: saved.name }));
               }}
               onCancel={() => setPairSheet(null)}
             />
@@ -2942,21 +3026,21 @@ function App() {
                     className="sheet-item"
                     onClick={() => { setRenameDraft(chatMenu.chat.title); setChatMenu({ ...chatMenu, mode: "rename" }); }}
                   >
-                    <strong>✏️ 名前を変更</strong>
+                    <strong>{tr("✏️ 名前を変更")}</strong>
                   </button>
                   <button
                     className="sheet-item danger-item"
                     onClick={() => setChatMenu({ ...chatMenu, mode: "del" })}
                   >
-                    <strong>🗑 削除</strong>
+                    <strong>{tr("🗑 削除")}</strong>
                   </button>
                 </div>
-                <button className="btn-deny sheet-cancel" onClick={() => setChatMenu(null)}>キャンセル</button>
+                <button className="btn-deny sheet-cancel" onClick={() => setChatMenu(null)}>{tr("キャンセル")}</button>
               </>
             )}
             {chatMenu.mode === "rename" && (
               <>
-                <h3 className="sheet-title">スレッドの名前変更</h3>
+                <h3 className="sheet-title">{tr("スレッドの名前変更")}</h3>
                 <input
                   className="pair-input rename-input"
                   value={renameDraft}
@@ -2965,32 +3049,32 @@ function App() {
                   autoFocus
                 />
                 <div className="sheet-actions">
-                  <button className="btn-deny" onClick={() => setChatMenu({ ...chatMenu, mode: "menu" })}>戻る</button>
+                  <button className="btn-deny" onClick={() => setChatMenu({ ...chatMenu, mode: "menu" })}>{tr("戻る")}</button>
                   <button
                     className="btn-allow"
                     disabled={!renameDraft.trim() || runtimes[chatMenu.hostId]?.status !== "online"}
                     onClick={() => {
                       if (manager.send(chatMenu.hostId, { type: "rename-chat", chatId: chatMenu.chat.id, title: renameDraft.trim() })) {
-                        toast("名前を変更しました");
+                        toast(tr("名前を変更しました"));
                         setChatMenu(null);
                       } else {
-                        toast("送信できませんでした（接続を確認してください）");
+                        toast(tr("送信できませんでした（接続を確認してください）"));
                       }
                     }}
                   >
-                    保存
+                    {tr("保存")}
                   </button>
                 </div>
               </>
             )}
             {chatMenu.mode === "del" && (
               <>
-                <h3 className="sheet-title">スレッドを削除</h3>
+                <h3 className="sheet-title">{tr("スレッドを削除")}</h3>
                 <p className="pair-note">
-                  「{chatMenu.chat.title}」を削除します。参加エージェントのセッションも終了します。この操作は取り消せません。
+                  {trf("「{title}」を削除します。参加エージェントのセッションも終了します。この操作は取り消せません。", { title: chatMenu.chat.title })}
                 </p>
                 <div className="sheet-actions">
-                  <button className="btn-deny" onClick={() => setChatMenu({ ...chatMenu, mode: "menu" })}>戻る</button>
+                  <button className="btn-deny" onClick={() => setChatMenu({ ...chatMenu, mode: "menu" })}>{tr("戻る")}</button>
                   <button
                     className="btn-danger-solid"
                     disabled={runtimes[chatMenu.hostId]?.status !== "online"}
@@ -2999,14 +3083,14 @@ function App() {
                         if (selection?.hostId === chatMenu.hostId && selection.chatId === chatMenu.chat.id) {
                           setSelection(null);
                         }
-                        toast("削除しました");
+                        toast(tr("削除しました"));
                         setChatMenu(null);
                       } else {
-                        toast("送信できませんでした（接続を確認してください）");
+                        toast(tr("送信できませんでした（接続を確認してください）"));
                       }
                     }}
                   >
-                    削除する
+                    {tr("削除する")}
                   </button>
                 </div>
               </>
@@ -3026,4 +3110,5 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
   });
 }
 
+document.documentElement.lang = currentLang();
 createRoot(document.getElementById("root")!).render(<App />);

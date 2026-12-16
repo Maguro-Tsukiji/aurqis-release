@@ -1,3 +1,4 @@
+import { isFailureNote } from "../stored-text";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { currentLang, t } from "../i18n";
@@ -6,13 +7,13 @@ import type { AdapterInfo, AvatarFrame, ChatThread, DescribeResult, UiState } fr
 import { adapterIdOf, nowTime } from "../helpers";
 import { AgentAvatar, FolderIco } from "./Icons";
 
-export function Dashboard({ ui, adapters, describes, agentName, agentStatus, dotStatus, dotTitle, avatars, avatarFrames, pending, busy, onOpenDm, onSwitchWs, onOpenChat, onAddProject, onHireAgent, onOpenFolder, onCopyText, onOpenAgentSettings, onArchiveProject, onPinThread, onRenameThread, onArchiveThread, onDeleteThread }: {
+export function Dashboard({ ui, adapters, describes, agentName, agentStatus, dotStatus, dotTitle, avatars, avatarFrames, pending, busy, onOpenDm, onSwitchWs, onOpenChat, onNewThread, onAddProject, onHireAgent, onOpenFolder, onCopyText, onOpenAgentSettings, onArchiveProject, onPinThread, onRenameThread, onArchiveThread, onDeleteThread }: {
   ui: UiState; adapters: AdapterInfo[]; describes: Record<string, DescribeResult>; avatars: Record<string, string>; avatarFrames: Record<string, AvatarFrame>;
   agentName: (id: string) => string; agentStatus: (id: string) => "busy" | "idle" | "unknown";
   dotStatus: (id: string) => "ok" | "low" | "out" | "unknown"; dotTitle: (id: string) => string;
   pending: { chat: ChatThread; labels: string[] }[];
   busy: Record<string, boolean>;
-  onOpenDm: (id: string) => void; onSwitchWs: (ws: string) => void; onOpenChat: (id: string) => void; onAddProject: () => void; onHireAgent: () => void;
+  onOpenDm: (id: string) => void; onSwitchWs: (ws: string) => void; onOpenChat: (id: string) => void; onAddProject: () => void; onNewThread: () => void; onHireAgent: () => void;
   onOpenFolder: (path: string) => void;
   onCopyText: (text: string, label?: string) => void;
   onOpenAgentSettings: () => void;
@@ -85,7 +86,7 @@ export function Dashboard({ ui, adapters, describes, agentName, agentStatus, dot
     for (const m of ui.messages) {
       if (m.chatId !== c.id) continue;
       if (m.kind === "agent" || m.kind === "user") { if (m.ts > lastPost) lastPost = m.ts; }
-      if (m.kind === "system" && m.text.startsWith("失敗:")) { if (m.ts > lastFail) { lastFail = m.ts; lastFailText = m.text; } }
+      if (isFailureNote(m)) { if (m.ts > lastFail) { lastFail = m.ts; lastFailText = m.text; } }
     }
     if (lastFail > lastPost) return { key: "error", label: t("エラー"), detail: lastFailText.slice(0, 60) };
     if (lastPost > 0) return { key: "done", label: t("完了") };
@@ -105,8 +106,30 @@ export function Dashboard({ ui, adapters, describes, agentName, agentStatus, dot
   const statusCounts = allThreads.reduce<Record<string, number>>((acc, x) => ({ ...acc, [x.st.key]: (acc[x.st.key] ?? 0) + 1 }), {});
   const pendingTotalCount = pending.reduce((n, p) => n + p.labels.length, 0);
 
+  const connected = adapters.filter((a) => agentStatus(a.id) !== "unknown").length;
+  const steps = [
+    { done: connected > 0, title: t("エージェントを接続する"), hint: t("Claude Code や Codex などの CLI をこの PC に入れてログインしておくと、自動で見つかります。"), action: t("エージェント設定"), run: onOpenAgentSettings },
+    { done: ui.projects.length > 0, title: t("プロジェクトを追加する"), hint: t("エージェントに作業させたいフォルダを選びます。"), action: t("プロジェクトを追加"), run: onAddProject },
+    { done: ui.chats.length > 0, title: t("最初のスレッドを作る"), hint: t("参加するエージェントを選んで、やりたいことを送ります。"), action: t("新規スレッド"), run: onNewThread },
+  ];
+  const nextStep = steps.findIndex((s) => !s.done);
+
   return (
     <div className="dashboard">
+      {ui.chats.length === 0 && (
+        <section className="start" aria-labelledby="start-title">
+          <h2 className="dash-h" id="start-title">{t("はじめかた")}</h2>
+          <ol className="start-steps">
+            {steps.map((s, i) => (
+              <li key={s.title} className={s.done ? "done" : i === nextStep ? "next" : undefined}>
+                <span className="start-mark" aria-hidden="true">{s.done ? "✓" : i + 1}</span>
+                <span className="start-text"><strong>{s.title}</strong>{s.done && <span className="sr-only">{t("完了")}</span>}<span className="dim small">{s.hint}</span></span>
+                {!s.done && <button type="button" className="dash-btn" onClick={s.run}>{s.action}</button>}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       {pending.length > 0 && (
         <>
           <h2 className="dash-h">{isEn ? `${t("対応待ち")} (${pendingTotalCount})` : `対応待ち（${pendingTotalCount}件）`}</h2>

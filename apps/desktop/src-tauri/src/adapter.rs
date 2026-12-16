@@ -9,6 +9,7 @@ use std::collections::HashMap;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -56,8 +57,19 @@ impl AdapterProcess {
         // Adapter manifests say "python"; macOS ships only
         // python3 under that name, so resolve it on non-Windows.
         let command = if cfg!(not(windows)) && command == "python" { "python3" } else { command };
-        let mut cmd = Command::new(command);
+        let path_env = augmented_adapter_path();
+        let resolved_command = resolve_adapter_command(command, &path_env);
+        let mut cmd = Command::new(&resolved_command);
         cmd.args(args).current_dir(cwd);
+        let has_explicit_path = envs.iter().any(|(k, _)| {
+            #[cfg(windows)]
+            { k.eq_ignore_ascii_case("PATH") }
+            #[cfg(not(windows))]
+            { k == "PATH" }
+        });
+        if !has_explicit_path {
+            cmd.env("PATH", &path_env);
+        }
         for (k, v) in envs {
             cmd.env(k, v);
         }
@@ -204,6 +216,107 @@ impl AdapterProcess {
         }
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
+}
+
+/// Build an augmented `PATH` for adapter processes by keeping the current `PATH`
+/// first and appending standard user/package-manager binary directories that GUI
+/// launches (such as macOS `.app` bundles) often omit.
+pub(crate) fn augmented_adapter_path() -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+
+    let mut extras: Vec<PathBuf> = Vec::new();
+    #[cfg(unix)]
+    {
+        extras.push(PathBuf::from("/opt/homebrew/bin"));
+        extras.push(PathBuf::from("/usr/local/bin"));
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                let h = PathBuf::from(&home);
+                extras.push(h.join(".local").join("bin"));
+                extras.push(h.join(".opencode").join("bin"));
+                extras.push(h.join(".volta").join("bin"));
+                extras.push(h.join(".npm-global").join("bin"));
+                extras.push(h.join(".asdf").join("shims"));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.is_empty() {
+                let h = PathBuf::from(&profile);
+                extras.push(h.join(".local").join("bin"));
+                extras.push(h.join(".opencode").join("bin"));
+                extras.push(h.join(".volta").join("bin"));
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.is_empty() {
+                extras.push(PathBuf::from(&appdata).join("npm"));
+            }
+        }
+        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+            if !local_appdata.is_empty() {
+                extras.push(PathBuf::from(&local_appdata).join("agy").join("bin"));
+            }
+        }
+    }
+
+    for dir in extras {
+        if dir.is_dir() && !dirs.iter().any(|existing| existing == &dir) {
+            dirs.push(dir);
+        }
+    }
+
+    std::env::join_paths(&dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// Resolve a bare adapter runtime command (`node`, `python`, `python3`, etc.)
+/// against the augmented `PATH` so GUI launches find Homebrew / user-installed runtimes.
+pub(crate) fn resolve_adapter_command(command: &str, path_env: &std::ffi::OsStr) -> PathBuf {
+    let p = Path::new(command);
+    if p.components().count() > 1 || p.is_absolute() {
+        return p.to_path_buf();
+    }
+    #[cfg(windows)]
+    let candidates_for = |dir: &Path| -> Vec<PathBuf> {
+        if p.extension().is_some() {
+            vec![dir.join(command)]
+        } else {
+            vec![
+                dir.join(format!("{command}.exe")),
+                dir.join(format!("{command}.cmd")),
+                dir.join(format!("{command}.bat")),
+                dir.join(command),
+            ]
+        }
+    };
+    #[cfg(not(windows))]
+    let candidates_for = |dir: &Path| -> Vec<PathBuf> { vec![dir.join(command)] };
+
+    for dir in std::env::split_paths(path_env) {
+        for cand in candidates_for(&dir) {
+            if cand.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if std::fs::metadata(&cand)
+                        .map(|m| m.permissions().mode() & 0o111 != 0)
+                        .unwrap_or(false)
+                    {
+                        return cand;
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    return cand;
+                }
+            }
+        }
+    }
+    p.to_path_buf()
 }
 
 #[cfg(test)]

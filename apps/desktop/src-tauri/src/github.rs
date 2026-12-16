@@ -5,7 +5,7 @@
 //! installation. All subprocess execution happens inside
 //! `tauri::async_runtime::spawn_blocking` so the UI thread never blocks.
 
-use crate::HostState;
+use crate::{gitlab, HostState};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -30,50 +30,27 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Locate the `gh` CLI binary, checking `PATH` plus standard install locations
-/// that GUI `.app` launches on macOS or Windows installs may omit from `PATH`.
+/// Find a CLI on `PATH`, then in `extra` locations that GUI launches may omit from it.
+pub(crate) fn resolve_cli(name: &str, extra: Vec<PathBuf>) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).map(|dir| dir.join(&file)).collect::<Vec<_>>())
+        .unwrap_or_default();
+    on_path.into_iter().chain(extra).find(|p| is_executable_file(p))
+}
+
 pub(crate) fn resolve_gh_bin() -> Option<PathBuf> {
     #[cfg(windows)]
-    let bin_name = "gh.exe";
+    let extra = vec![PathBuf::from(r"C:\Program Files\GitHub CLI\gh.exe")];
     #[cfg(not(windows))]
-    let bin_name = "gh";
-
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(bin_name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
+    let extra = {
+        let mut dirs = vec![PathBuf::from("/opt/homebrew/bin/gh"), PathBuf::from("/usr/local/bin/gh")];
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            dirs.push(PathBuf::from(home).join(".local/bin/gh"));
         }
-    }
-
-    #[cfg(unix)]
-    {
-        let mut candidates = vec![
-            PathBuf::from("/opt/homebrew/bin/gh"),
-            PathBuf::from("/usr/local/bin/gh"),
-        ];
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.is_empty() {
-                candidates.push(PathBuf::from(home).join(".local").join("bin").join("gh"));
-            }
-        }
-        for candidate in candidates {
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        let candidate = PathBuf::from(r"C:\Program Files\GitHub CLI\gh.exe");
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    None
+        dirs
+    };
+    resolve_cli("gh", extra)
 }
 
 /// Build an augmented `PATH` for `git` / `gh` subprocesses so `git`'s
@@ -174,19 +151,23 @@ fn run_git_combined(cwd: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn run_gh_raw(gh_bin: &Path, cwd: Option<&str>, args: &[&str]) -> Result<Output, String> {
-    let mut cmd = Command::new(gh_bin);
+fn cli_name(bin: &Path) -> std::borrow::Cow<'_, str> {
+    bin.file_stem().unwrap_or_default().to_string_lossy()
+}
+
+fn run_cli_raw(bin: &Path, cwd: Option<&str>, args: &[&str]) -> Result<Output, String> {
+    let mut cmd = Command::new(bin);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     cmd.args(args);
     configure_subprocess(&mut cmd);
     cmd.output()
-        .map_err(|e| format!("gh を起動できませんでした: {e}"))
+        .map_err(|e| format!("{} を起動できませんでした: {e}", cli_name(bin)))
 }
 
-fn run_gh_checked(gh_bin: &Path, cwd: Option<&str>, args: &[&str]) -> Result<String, String> {
-    let output = run_gh_raw(gh_bin, cwd, args)?;
+pub(crate) fn run_cli_checked(bin: &Path, cwd: Option<&str>, args: &[&str]) -> Result<String, String> {
+    let output = run_cli_raw(bin, cwd, args)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     } else {
@@ -197,7 +178,7 @@ fn run_gh_checked(gh_bin: &Path, cwd: Option<&str>, args: &[&str]) -> Result<Str
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("gh {} failed", args.first().copied().unwrap_or(""))
+            format!("{} {} failed", cli_name(bin), args.first().copied().unwrap_or(""))
         };
         Err(msg)
     }
@@ -468,7 +449,7 @@ pub(crate) fn summarize_checks(rollup: Option<&Value>) -> &'static str {
     }
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if let Some((idx, _)) = s.char_indices().nth(max_chars) {
         s[..idx].to_string()
     } else {
@@ -556,7 +537,7 @@ fn map_issue_list(raw_json: &str) -> Result<Vec<Value>, String> {
 }
 
 fn check_gh_authed(gh_bin: &Path) -> bool {
-    run_gh_raw(gh_bin, None, &["auth", "status"])
+    run_cli_raw(gh_bin, None, &["auth", "status"])
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -569,6 +550,26 @@ pub(crate) async fn open_url(url: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| format!("open_url task failed: {e}"))?
+}
+
+/// `origin`, or the first remote when there is no `origin`.
+fn remote_url(cwd: &str) -> Option<String> {
+    let url_of = |name: &str| {
+        run_git_checked(cwd, &["remote", "get-url", name]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    url_of("origin").or_else(|| {
+        let remotes = run_git_checked(cwd, &["remote"]).ok()?;
+        url_of(remotes.lines().map(str::trim).find(|l| !l.is_empty())?)
+    })
+}
+
+/// Pull and merge requests are created from `origin`, where the branch is pushed.
+fn gitlab_origin(cwd: &str) -> Option<gitlab::Project> {
+    gitlab::parse_remote(&run_git_checked(cwd, &["remote", "get-url", "origin"]).ok()?)
+}
+
+fn require_gh() -> Result<PathBuf, String> {
+    resolve_gh_bin().ok_or_else(|| "gh CLI が見つかりません。GitHub CLI をインストールしてください".to_string())
 }
 
 #[tauri::command]
@@ -642,18 +643,21 @@ pub(crate) async fn github_overview(cwd: String) -> Result<Value, String> {
             (0, 0)
         };
 
-        let remote_url: Option<String> = run_git_checked(&cwd, &["remote", "get-url", "origin"])
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                let remotes = run_git_checked(&cwd, &["remote"]).ok()?;
-                let first = remotes.lines().map(str::trim).find(|l| !l.is_empty())?;
-                run_git_checked(&cwd, &["remote", "get-url", first])
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            });
+        let remote_url = remote_url(&cwd);
+        if let Some(project) = remote_url.as_deref().and_then(gitlab::parse_remote) {
+            let glab = gitlab::resolve_glab();
+            let authed = glab.as_deref().is_some_and(|bin| gitlab::authed(bin, &project));
+            let (lists, error) = match glab.as_deref().filter(|_| authed).map(|bin| gitlab::lists(bin, &project)) {
+                Some(Ok(lists)) => (lists, None),
+                Some(Err(e)) => (Default::default(), Some(e)),
+                None => Default::default(),
+            };
+            return Ok(json!({
+                "forge": "gitlab", "isGitRepo": true, "branch": branch, "upstream": upstream, "ahead": ahead, "behind": behind,
+                "remoteUrl": remote_url, "webUrl": project.web_url(), "repoSlug": project.path,
+                "ghAvailable": glab.is_some(), "ghAuthed": authed, "ghError": error, "prs": lists.0, "issues": lists.1,
+            }));
+        }
 
         let (repo_slug, web_url) = match remote_url.as_deref().and_then(parse_github_remote) {
             Some((slug, web)) => (Some(slug), Some(web)),
@@ -669,7 +673,7 @@ pub(crate) async fn github_overview(cwd: String) -> Result<Value, String> {
                 let cwd_ref = cwd.as_str();
                 let (pr_res, issue_res) = std::thread::scope(|scope| {
                     let pr_handle = scope.spawn(|| {
-                        run_gh_checked(
+                        run_cli_checked(
                             bin,
                             Some(cwd_ref),
                             &[
@@ -686,7 +690,7 @@ pub(crate) async fn github_overview(cwd: String) -> Result<Value, String> {
                         .and_then(|raw| map_pr_list(&raw))
                     });
                     let issue_handle = scope.spawn(|| {
-                        run_gh_checked(
+                        run_cli_checked(
                             bin,
                             Some(cwd_ref),
                             &[
@@ -797,7 +801,7 @@ pub(crate) async fn github_list_repos(query: Option<String>) -> Result<Value, St
             }));
         }
 
-        let raw = match run_gh_checked(
+        let raw = match run_cli_checked(
             &gh_bin,
             None,
             &[
@@ -940,6 +944,69 @@ pub(crate) async fn github_clone_repo(
     .map_err(|e| format!("github_clone_repo task failed: {e}"))?
 }
 
+/// Failed checks of a pull request as (name, url), from `statusCheckRollup`.
+fn failed_checks(rollup: &Value) -> Vec<(String, String)> {
+    let text = |item: &Value, keys: [&str; 2]| {
+        keys.iter().find_map(|k| item[*k].as_str().filter(|s| !s.is_empty())).unwrap_or("").to_string()
+    };
+    rollup.as_array().into_iter().flatten()
+        .filter(|item| summarize_checks(Some(&Value::Array(vec![(*item).clone()]))) == "fail")
+        .map(|item| (text(item, ["name", "context"]), text(item, ["detailsUrl", "targetUrl"])))
+        .collect()
+}
+
+/// The job id in a GitHub Actions link (`.../actions/runs/<run>/job/<job>`).
+fn actions_job_id(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    let parts: Vec<&str> = url.path_segments()?.collect();
+    let at = parts.iter().position(|p| *p == "job")?;
+    let id = *parts.get(at + 1)?;
+    (parts.contains(&"actions") && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// The part of `gh run view --log-failed` leading up to the failure, without
+/// its job/step/time columns. Post-job cleanup follows the last error line, so
+/// the plain end of the log rarely says what went wrong.
+fn tail_job_log(raw: &str) -> String {
+    let mut lines: Vec<&str> = raw.lines()
+        .map(|line| line.splitn(3, '\t').last().unwrap_or(line))
+        .map(|line| match line.split_once(' ') {
+            Some((time, rest)) if time.ends_with('Z') && time.contains('T') => rest,
+            _ => line,
+        })
+        .collect();
+    if let Some(error) = lines.iter().rposition(|line| line.starts_with("##[error]")) {
+        lines.truncate(error + 1);
+    }
+    let text = lines[lines.len().saturating_sub(120)..].join("\n");
+    let skip = text.chars().count().saturating_sub(8000);
+    text.chars().skip(skip).collect::<String>().trim().to_string()
+}
+
+#[tauri::command]
+pub(crate) async fn github_pr_failures(cwd: String, number: u64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(project) = remote_url(&cwd).as_deref().and_then(gitlab::parse_remote) {
+            return gitlab::failures(&project, number);
+        }
+        let gh_bin = require_gh()?;
+        let raw = run_cli_checked(&gh_bin, Some(&cwd), &["pr", "view", &number.to_string(), "--json", "statusCheckRollup"])?;
+        let pr: Value = serde_json::from_str(&raw).map_err(|e| format!("PR JSON parse error: {e}"))?;
+        let mut logs = 0;
+        Ok(failed_checks(&pr["statusCheckRollup"]).into_iter().map(|(name, url)| {
+            // Each log is a separate download; the first few are enough to start on.
+            let job = actions_job_id(&url).filter(|_| logs < 3);
+            let log = job.and_then(|id| {
+                logs += 1;
+                run_cli_checked(&gh_bin, Some(&cwd), &["run", "view", "--job", &id, "--log-failed"]).ok()
+            });
+            json!({ "name": name, "url": url, "log": log.map(|l| tail_job_log(&l)).unwrap_or_default() })
+        }).collect())
+    })
+    .await
+    .map_err(|e| format!("github_pr_failures task failed: {e}"))?
+}
+
 #[tauri::command]
 pub(crate) async fn github_create_pr(
     cwd: String,
@@ -954,8 +1021,10 @@ pub(crate) async fn github_create_pr(
     let is_draft = draft == Some(true);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let gh_bin = resolve_gh_bin()
-            .ok_or_else(|| "gh CLI が見つかりません。GitHub CLI をインストールしてください".to_string())?;
+        let project = gitlab_origin(&cwd);
+        if project.is_none() {
+            require_gh()?;
+        }
 
         let branch = run_git_checked(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?
             .trim()
@@ -971,6 +1040,9 @@ pub(crate) async fn github_create_pr(
         }
 
         run_git_combined(&cwd, &["push", "-u", "origin", "--", &branch])?;
+        if let Some(project) = &project {
+            return Ok(json!({ "url": gitlab::create(project, &branch, &title_trimmed, &body, is_draft)?, "branch": branch }));
+        }
 
         let title_arg = format!("--title={title_trimmed}");
         let body_arg = format!("--body={body}");
@@ -978,7 +1050,7 @@ pub(crate) async fn github_create_pr(
         if is_draft {
             args.push("--draft");
         }
-        let stdout = run_gh_checked(&gh_bin, Some(&cwd), &args)?;
+        let stdout = run_cli_checked(&require_gh()?, Some(&cwd), &args)?;
         let pr_url = extract_pr_url(&stdout)?;
         Ok(json!({
             "url": pr_url,
@@ -1015,8 +1087,10 @@ pub(crate) async fn create_worktree_pr(
     let is_draft = draft == Some(true);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let gh_bin = resolve_gh_bin()
-            .ok_or_else(|| "gh CLI が見つかりません。GitHub CLI をインストールしてください".to_string())?;
+        let project = gitlab_origin(&info.repo);
+        if project.is_none() {
+            require_gh()?;
+        }
 
         if info.branch.is_empty() || info.branch.starts_with('-') {
             return Err(format!("不正なブランチ名です: {}", info.branch));
@@ -1045,6 +1119,9 @@ pub(crate) async fn create_worktree_pr(
         }
 
         run_git_combined(&info.repo, &["push", "-u", "origin", "--", &info.branch])?;
+        if let Some(project) = &project {
+            return Ok(json!({ "url": gitlab::create(project, &info.branch, &title_trimmed, &body, is_draft)?, "branch": info.branch }));
+        }
 
         let head_arg = format!("--head={}", info.branch);
         let title_arg = format!("--title={title_trimmed}");
@@ -1053,7 +1130,7 @@ pub(crate) async fn create_worktree_pr(
         if is_draft {
             args.push("--draft");
         }
-        let stdout = run_gh_checked(&gh_bin, Some(&info.repo), &args)?;
+        let stdout = run_cli_checked(&require_gh()?, Some(&info.repo), &args)?;
         let pr_url = extract_pr_url(&stdout)?;
 
         Ok(json!({
@@ -1068,6 +1145,38 @@ pub(crate) async fn create_worktree_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_checks_cover_actions_and_commit_statuses() {
+        let rollup = json!([
+            {"name": "build", "conclusion": "SUCCESS", "detailsUrl": "https://x/1"},
+            {"name": "test", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/12/job/34"},
+            {"context": "ci/other", "state": "ERROR", "targetUrl": "https://ci.example/9"},
+            {"name": "lint", "status": "IN_PROGRESS", "conclusion": ""}
+        ]);
+        assert_eq!(failed_checks(&rollup), [
+            ("test".to_string(), "https://github.com/o/r/actions/runs/12/job/34".to_string()),
+            ("ci/other".to_string(), "https://ci.example/9".to_string()),
+        ]);
+        assert!(failed_checks(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn job_ids_only_come_from_actions_links() {
+        assert_eq!(actions_job_id("https://github.com/o/r/actions/runs/12/job/34?pr=5").as_deref(), Some("34"));
+        assert_eq!(actions_job_id("https://ci.example/job/34"), None);
+        assert_eq!(actions_job_id("https://github.com/o/r/actions/runs/12/job/--web"), None);
+    }
+
+    #[test]
+    fn job_log_keeps_the_end_without_columns() {
+        let raw = (0..200).map(|n| format!("test\tRun tests\t2026-12-15T01:02:03.4567890Z line {n}\n")).collect::<String>();
+        let tail = tail_job_log(&raw);
+        assert!(tail.starts_with("line 80\n") && tail.ends_with("line 199"));
+        assert_eq!(tail_job_log("plain words here"), "plain words here");
+        let failed = "t\ts\t2026-12-15T01:02:03Z FAIL\nt\ts\t2026-12-15T01:02:04Z ##[error]exit code 1.\nt\ts\t2026-12-15T01:02:05Z Post job cleanup.\n";
+        assert_eq!(tail_job_log(failed), "FAIL\n##[error]exit code 1.");
+    }
 
     #[test]
     fn parse_github_remote_supports_https_and_ssh_variants() {

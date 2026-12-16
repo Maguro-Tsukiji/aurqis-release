@@ -35,6 +35,8 @@ import time
 import urllib.parse
 import uuid
 
+from cli_locate import inspect_cli
+
 PROTOCOL_VERSION = '1'
 ADAPTER_VERSION = '1.0.0'
 DEFAULT_APPROVAL_TIMEOUT_SEC = 1800
@@ -592,6 +594,7 @@ class AntigravityAdapter:
                 'approvalTimeoutSec': int(self.approval_timeout_sec),
                 'operationRetentionSec': 86400,
             },
+            'cli': inspect_cli(self.cli),
         }
 
     # ---------- request dispatch / idempotency ----------

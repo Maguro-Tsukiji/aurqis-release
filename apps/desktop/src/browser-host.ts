@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { normalizePickedElement, type PickedElement } from "./element-context.ts";
 import { observePaneState, openPane, postToHost, type HostMessage, type PaneHandle, type PaneState } from "aurqis-underlay-pane";
 
 export interface BrowserHandle {
   navigate(url: string, requestedUrl?: string): void;
   capture(): Promise<File>;
+  /** Resolves to null when the user cancels or the page goes away. */
+  pickElement(): Promise<{ element: PickedElement; image: File | null } | null>;
+  cancelPick(): void;
   close(): void;
   setVisible(visible: boolean): void;
 }
@@ -25,6 +29,18 @@ const overlays = [
   ".menu-overlay", ".menu", ".ctx-menu", ".settings-pane", ".mention-popup", ".attach-zoom",
 ].join(",");
 let windowsDelivery = Promise.resolve();
+
+export const supportsElementPick = () => Boolean(window.__AURQIS_WINDOWS_UNDERLAY__);
+export const supportsBrowserCapture = () =>
+  Boolean(window.__AURQIS_WINDOWS_UNDERLAY__ || window.webkit?.messageHandlers?.aurqisBrowserScreenshot);
+
+function pngFile(base64: unknown, name: string): File {
+  if (typeof base64 !== "string" || !base64.length || base64.length > 4 * Math.ceil(20 * 1024 * 1024 / 3)) {
+    throw new Error("Invalid browser frame");
+  }
+  const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+  return new File([bytes], `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`, { type: "image/png" });
+}
 
 export function attachBrowser(surface: HTMLTextAreaElement, tabId: string, url: string, receive: (state: BrowserState) => void): BrowserHandle {
   // HMR may recreate the module while the native host still has live sessions.
@@ -197,15 +213,23 @@ export function attachBrowser(surface: HTMLTextAreaElement, tabId: string, url: 
     close, setVisible,
     async capture() {
       const bridge = window.webkit?.messageHandlers?.aurqisBrowserScreenshot;
-      if (closed || failed || !shown || !session || !bridge) throw new Error("Browser capture unavailable");
+      if (closed || failed || !shown || !session || !(windows || bridge)) throw new Error("Browser capture unavailable");
       const before = navigation;
-      const base64 = await bridge.postMessage({ session, document: window.__underlayDocument });
+      const base64 = windows ? await invoke<string>("browser_capture", { session })
+        : await bridge!.postMessage({ session, document: window.__underlayDocument });
       if (closed || failed || nativeClosed || !shown || navigation !== before) throw new Error("Browser page changed");
-      if (typeof base64 !== "string" || !base64.length || base64.length > 4 * Math.ceil(20 * 1024 * 1024 / 3)) {
-        throw new Error("Invalid browser frame");
-      }
-      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-      return new File([bytes], `browser-${new Date().toISOString().replace(/[:.]/g, "-")}.png`, { type: "image/png" });
+      return pngFile(base64, "browser");
+    },
+    async pickElement() {
+      if (closed || failed || !shown || !session || !windows) throw new Error("Element picker unavailable");
+      const picked = await invoke<{ element: unknown; image: unknown } | null>("browser_pick_element", { session });
+      const element = normalizePickedElement(picked?.element);
+      if (closed || !element) return null;
+      return { element, image: picked?.image ? pngFile(picked.image, "element") : null };
+    },
+    cancelPick() {
+      // The pane may already be gone; then nothing is left to cancel.
+      if (windows && session && !nativeClosed) void invoke("browser_cancel_pick", { session }).catch(() => {});
     },
     navigate(nextUrl, requestedUrl = nextUrl) {
       address = requestedUrl;

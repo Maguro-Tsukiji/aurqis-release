@@ -1,3 +1,4 @@
+import { pullRef } from "./forge";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -244,8 +245,8 @@ export function inferRepoFolderName(raw: string): string {
   return part.replace(/[^A-Za-z0-9._-]/g, "");
 }
 export function prNumberFromUrl(url: string): string {
-  const m = url.match(/\/pull\/(\d+)/);
-  return m ? `#${m[1]}` : "";
+  const m = url.match(/\/(pull|merge_requests)\/(\d+)/);
+  return m ? pullRef(Number(m[2]), m[1] !== "pull") : "";
 }
 
 export {
@@ -274,6 +275,7 @@ export function rightTabLabel(kind: RightTabKind, browserTabs?: Record<string, B
   if (kind === "diff") return t("差分");
   if (kind === "usage") return t("使用量");
   if (kind === "github") return "GitHub";
+  if (kind === "issues") return t("課題（Linear / Jira）");
   if (kind === "activity") return t("アクティビティ");
   return t("情報");
 }
@@ -352,6 +354,7 @@ export const LEGACY_KEY = "aurqis2-ui-v2";
 
 export const HOME_WS = "home";
 export const DASHBOARD_TAB = "__dashboard__";
+export const IS_WINDOWS = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 export const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 export const wsOfChat = (c: ChatThread): string => c.projectId ?? HOME_WS;
 
@@ -376,12 +379,17 @@ export const busyKey = (chatId: string, agentId: string) => `${chatId}:${agentId
 export function uid(prefix: string): string { return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 export function nowTime(ts: number): string { const d = new Date(ts); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
 
+const systemLang = (): "ja" | "en" =>
+  typeof navigator !== "undefined" && !navigator.language?.toLowerCase().startsWith("ja") ? "en" : "ja";
+
 export function defaultState(): UiState {
   return {
     projects: [],
     chats: [], messages: [], activeChatId: null, theme: "dark",
     leftOpen: true, rightOpen: true, termOpen: true, leftW: 264, rightW: 340, termH: 170,
     activeWorkspace: HOME_WS, openTabs: {}, activeTabByWs: {},
+    // A new install follows the OS; a saved state without `lang` keeps the original Japanese default.
+    lang: systemLang(),
   };
 }
 

@@ -51,6 +51,30 @@ An open-source AI agent orchestrator built with Tauri 2, React, TypeScript, and 
   - **Windows**: Visual Studio C++ Build Tools (MSVC) and WebView2 Runtime
   - **Linux (Ubuntu/Debian)**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `build-essential`, `libxdo-dev`, `libssl-dev`
 
+## Running on a Server Without a Screen
+
+Install AURQIS on the server, sign in to the agent CLIs there, and run:
+
+```sh
+aurqis2 serve                  # reachable over SSH only (default)
+aurqis2 serve --bind tailnet   # reachable from your tailnet, including phones
+aurqis2 pair                   # print a new connection code for the running server
+```
+
+Enter the printed address and code in **Settings > Sharing & Remote** on your own machine. On Linux this needs Xvfb (`sudo apt install xvfb`), Node.js and Python 3, but no desktop environment. The app and the server share their data, so run only one of them at a time.
+
+To keep it running with systemd, save this as `~/.config/systemd/user/aurqis.service`, then run `systemctl --user enable --now aurqis` and `sudo loginctl enable-linger $USER`:
+
+```ini
+[Service]
+ExecStart=/usr/bin/aurqis2 serve
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
 ## Development
 
 ```sh

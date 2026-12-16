@@ -1,7 +1,8 @@
+import { isUntitledThread } from "../stored-text";
 import type React from "react";
 import { flushSync } from "react-dom";
 import { updatePeerProject, type ProjectCommand } from "../remote/projects";
-import { t } from "../i18n";
+import { t, tf } from "../i18n";
 import { showToast } from "../toast";
 import { useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -49,8 +50,7 @@ import {
   parseMentions,
   pendingCount,
   uid,
-  userDisplayName,
-} from "../helpers";
+  userDisplayName} from "../helpers";
 import { resolveReplyTargets } from "../thread-roles";
 import { appendDecisionLog } from "../context-efficiency";
 
@@ -271,7 +271,6 @@ export function useRemotePeers({
             ? { participantRoles: normalizeParticipantRoles(c.participantRoles, participantsOf(c)) }
             : {}),
           ...(c.decisionLog && c.decisionLog.length > 0 ? { decisionLog: c.decisionLog } : {}),
-          ...(c.threadSummary ? { threadSummary: c.threadSummary } : {}),
           ...(c.awaitingDecision
             ? {
                 awaitingDecision: {
@@ -537,6 +536,7 @@ export function useRemotePeers({
     void refreshTailscaleServeStatus();
   };
 
+  const peerHostStartErrorRef = useRef("");
   const startPeerHost = async (bindMode: "tailnet" | "all" | "loopback", port: number, autoPairOverride?: boolean) => {
     setPeerHostError(null);
     const autoPairSameUser = autoPairOverride ?? Boolean(stateRef.current.peerHost?.autoPairSameUser);
@@ -548,6 +548,7 @@ export function useRemotePeers({
       pushPeerHostAvatars();
       return status;
     } catch (err) {
+      peerHostStartErrorRef.current = String(err);
       setPeerHostError(String(err));
       const cur = await invoke<PeerHostStatus>("peer_host_status").catch(() => null);
       if (cur) setPeerHostStatus(cur);
@@ -638,7 +639,7 @@ export function useRemotePeers({
         messages: [
           ...prev.messages,
           { id: uid("m"), chatId, kind: "user" as const, text, ts: Date.now() },
-          { id: uid("m"), chatId, kind: "system" as const, text: `${dmName} は設定で OFF になっているため送信しませんでした（リモートから）`, ts: Date.now() },
+          { id: uid("m"), chatId, kind: "system" as const, text: tf("{name} は設定で OFF になっているため送信しませんでした（リモートから）", { name: dmName }), ts: Date.now() },
         ],
       }));
       return;
@@ -656,7 +657,7 @@ export function useRemotePeers({
     };
     const resolvedDecision = !!chat.awaitingDecision && !!text.trim();
     const sysDecisionMsg: Msg | null = resolvedDecision
-      ? { id: uid("m"), chatId, kind: "system", text: "オーナーの回答を確定事項（Decision Log）に記録しました。", ts: Date.now() }
+      ? { id: uid("m"), chatId, kind: "system", text: t("オーナーの回答を確定事項（Decision Log）に記録しました。"), ts: Date.now() }
       : null;
     setUi((prev) => ({
       ...prev,
@@ -664,7 +665,7 @@ export function useRemotePeers({
         if (c.id !== chatId) return c;
         return {
           ...c,
-          ...(c.title === "新しいスレッド" ? { title: text.slice(0, 40) } : {}),
+          ...(isUntitledThread(c.title) ? { title: text.slice(0, 40) } : {}),
           ...(resolvedDecision
             ? {
                 decisionLog: appendDecisionLog(c.decisionLog, text),
@@ -791,7 +792,7 @@ export function useRemotePeers({
         if (typeof cmd.chatId === "string" && Array.isArray(cmd.agentIds)) {
           const ids = cmd.agentIds.filter((x): x is string => typeof x === "string" && x.length > 0);
           if (ids.length > 0) {
-            resetAgentSessions(cmd.chatId, ids, "リモートからの操作");
+            resetAgentSessions(cmd.chatId, ids, t("リモートからの操作"));
           }
         }
         break;
@@ -820,7 +821,7 @@ export function useRemotePeers({
             let validated = cmd;
             if (cmd.type === "create-project") {
               if (typeof cmd.folder !== "string" || !cmd.folder.trim() || typeof cmd.name !== "string" || !cmd.name.trim()) {
-                throw new Error("名前とフォルダを指定してください");
+                throw new Error(t("名前とフォルダを指定してください"));
               }
               const folder = await invoke<string>("mcp_validate_project_dir", { folder: cmd.folder });
               validated = { ...cmd, folder };
@@ -990,6 +991,13 @@ export function useRemotePeers({
         setPeerHostStatus(cur);
         peerHostStatusRef.current = cur;
         const cfg = stateRef.current.peerHost;
+        // `aurqis2 serve` decides how to share; the saved setting stays as it is.
+        const serve = await invoke<{ bindMode: "tailnet" | "all" | "loopback"; port: number } | null>("serve_options");
+        if (serve) {
+          const started = await startPeerHost(serve.bindMode, serve.port, Boolean(cfg?.autoPairSameUser));
+          await invoke("serve_report", { error: started ? null : peerHostStartErrorRef.current });
+          return;
+        }
         if (typeof cfg?.autoPairSameUser === "boolean" && cur.autoPairSameUser !== cfg.autoPairSameUser) {
           const updated = await invoke<PeerHostStatus>("peer_host_set_auto_pair", { enabled: cfg.autoPairSameUser }).catch(() => cur);
           setPeerHostStatus(updated);
@@ -1135,14 +1143,14 @@ export function useRemotePeers({
       window.clearTimeout(timer);
       if ("error" in result) reject(new Error(t(result.error))); else resolve(result.projectId);
     };
-    const timer = window.setTimeout(() => finish({ error: "リモートマシンから応答がありません" }), 30_000);
+    const timer = window.setTimeout(() => finish({ error: t("リモートマシンから応答がありません") }), 30_000);
     projectRequests.current.set(requestId, { peerId, finish });
     void invoke("peer_client_send", { peerId, frame: { ...command, requestId } })
       .catch((error) => finish({ error: String(error) }));
   });
   const rejectProjectRequests = (peerId?: string) => {
     for (const pending of projectRequests.current.values()) {
-      if (!peerId || pending.peerId === peerId) pending.finish({ error: "リモート接続が切断されました" });
+      if (!peerId || pending.peerId === peerId) pending.finish({ error: t("リモート接続が切断されました") });
     }
   };
 
@@ -1527,7 +1535,7 @@ export function useRemotePeers({
     if (posting.current.has(key)) return false;
     posting.current.add(key);
     const reply = replyDraft && replyDraft.chatId === activeRemoteChat.id ? replyDraft : null;
-    const replyName = reply ? (reply.agentId ? remoteAgentName(reply.agentId) : "自分") : "";
+    const replyName = reply ? (reply.agentId ? remoteAgentName(reply.agentId) : t("自分")) : "";
     const replyTo = reply
       ? { msgId: reply.id, agentId: reply.agentId, name: replyName, excerpt: reply.text.slice(0, 80) }
       : undefined;

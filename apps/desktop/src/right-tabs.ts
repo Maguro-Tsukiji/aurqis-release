@@ -4,7 +4,7 @@ import type { AppTabState, BrowserRightTabId, BrowserTabState, ClosedRightTab, F
 export const DEFAULT_BROWSER_URL = "https://www.google.com/";
 const HISTORY_LIMIT = 50;
 export const DEFAULT_RIGHT_TABS: FixedRightTabKind[] = ["tasks", "diff", "usage", "github"];
-const FIXED_TABS: FixedRightTabKind[] = [...DEFAULT_RIGHT_TABS, "activity", "info", "project-files", "artifacts"];
+const FIXED_TABS: FixedRightTabKind[] = [...DEFAULT_RIGHT_TABS, "issues", "activity", "info", "project-files", "artifacts"];
 export const supportsBrowserPane = typeof window !== "undefined"
   && Boolean(window.webkit?.messageHandlers?.probe || window.__AURQIS_WINDOWS_UNDERLAY__);
 export const ALL_RIGHT_TABS: RightTabKind[] = supportsBrowserPane ? [...FIXED_TABS, "browser"] : [...FIXED_TABS];

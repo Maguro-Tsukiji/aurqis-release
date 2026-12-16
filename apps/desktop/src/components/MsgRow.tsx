@@ -1,3 +1,5 @@
+import { forgeText, isGitLabMrUrl } from "../forge";
+import { isUntitledThread } from "../stored-text";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invokeOnTarget } from "../remote/rpc";
 import { Marked, Renderer, Tokenizer } from "marked";
@@ -9,7 +11,8 @@ import {
   sanitizeMarkdownImageSyntax,
   splitTextWithHttpUrls,
 } from "@aurqis2/ui/chat-links";
-import { currentLang, t } from "../i18n";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { currentLang, t, tf } from "../i18n";
 import { closeContextMenu, isEditableTextTarget, openContextMenu, type ContextMenuItem } from "../context-menu";
 import { fileBadgeOf } from "../composer-attachments";
 import type { AdapterInfo, AvatarFrame, Msg, MsgAttachment, PolicyTask, ThreadRun } from "../types";
@@ -23,8 +26,7 @@ import {
   nowTime,
   openChatLinkTarget,
   openLocalPathWithToast,
-  prNumberFromUrl,
-} from "../helpers";
+  prNumberFromUrl} from "../helpers";
 import { AgentAvatar, ExternalLinkIco } from "./Icons";
 
 export function AttachmentImg({ a, remoteMode, peerId }: { a: MsgAttachment; remoteMode?: boolean; peerId?: string }) {
@@ -193,6 +195,10 @@ interface MsgRowProps {
   onPolicyTask: (m: Msg, idx: number, patch: Partial<PolicyTask> | null) => void;
   onReply: (m: Msg) => void;
   onReact: (m: Msg, emoji: string) => void;
+  // Local threads only: undo file changes, or branch the conversation here.
+  onRestoreBefore?: (m: Msg) => void;
+  onPickCheckpoint?: (m: Msg, x: number, y: number) => void;
+  onFork?: (m: Msg) => void;
   openAppView?: (msg: Msg) => Promise<void>;
   openBrowserUrl: (url: string) => void;
   onInsertToComposer?: (text: string) => void;
@@ -200,7 +206,7 @@ interface MsgRowProps {
   userName?: string;
 }
 
-function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, baseDir, onApproval, onChanges, avatars, frames, adapters, runs, onPolicy, onPolicyTask, onReply, onReact, onInsertToComposer, openBrowserUrl, openAppView, remoteMode, userName }: MsgRowProps) {
+function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, baseDir, onApproval, onChanges, avatars, frames, adapters, runs, onPolicy, onPolicyTask, onReply, onReact, onRestoreBefore, onPickCheckpoint, onFork, onInsertToComposer, openBrowserUrl, openAppView, remoteMode, userName }: MsgRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [prOpen, setPrOpen] = useState(false);
   const [prTitle, setPrTitle] = useState("");
@@ -311,6 +317,13 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
       );
     }
 
+    if (onFork && (m.kind === "agent" || m.kind === "user") && !m.streaming) {
+      items.push({ id: "fork", label: t("ここから会話を分岐"), onSelect: () => onFork(m) });
+    }
+    if (onRestoreBefore && m.kind === "agent" && m.sessionId && !m.streaming) {
+      items.push({ id: "restore-before", label: t("この返信の前の状態にファイルを戻す…"), onSelect: () => onRestoreBefore(m) });
+    }
+
     if (m.kind === "changes" && m.changes) {
       const ch = m.changes;
       if (ch.files.length > 0) {
@@ -377,7 +390,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
           { type: "separator" },
           ...ap.choices.map((c) => ({
             id: `approval-choice-${c}`,
-            label: c,
+            label: choiceLabel(c),
             danger: c === "deny",
             onSelect: () => onApproval(m, c),
           })),
@@ -394,7 +407,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
     const ch = m.changes;
     const openPrForm = () => {
       if (!prOpen && !prTitle.trim()) {
-        const cleaned = defaultPrTitle && defaultPrTitle !== "新しいスレッド" ? defaultPrTitle : ch.shortStat || "";
+        const cleaned = defaultPrTitle && !isUntitledThread(defaultPrTitle) ? defaultPrTitle : ch.shortStat || "";
         setPrTitle(cleaned);
       }
       setPrError(null);
@@ -452,7 +465,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
         {ch.prUrl && (
           <div className="ch-pr-row">
             <button type="button" className="ch-pr-link" onClick={() => openBrowserUrl(ch.prUrl!)}>
-              <span>{t("PR 作成済み")}{prNumberFromUrl(ch.prUrl) ? `: ${prNumberFromUrl(ch.prUrl)}` : ""} — {t("GitHub で PR を開く")}</span>
+              <span>{forgeText(t("PR 作成済み"), isGitLabMrUrl(ch.prUrl))}{prNumberFromUrl(ch.prUrl) ? `: ${prNumberFromUrl(ch.prUrl)}` : ""} — {forgeText(t("GitHub で PR を開く"), isGitLabMrUrl(ch.prUrl))}</span>
               <ExternalLinkIco size={12} />
             </button>
           </div>
@@ -465,6 +478,10 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
                 <button type="button" className="ch-pr-btn" disabled={changesDisabled || prBusy} onClick={openPrForm}>{t("PR作成")}</button>
               )}
               <button disabled={changesDisabled} onClick={() => { void onChanges(m, "diff"); }}>{t("差分を見る")}</button>
+              {onPickCheckpoint && <button disabled={prBusy} aria-haspopup="menu" onClick={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                onPickCheckpoint(m, box.left, box.bottom);
+              }}>{t("巻き戻す")}</button>}
               <button className="deny" disabled={changesDisabled || prBusy} onClick={() => { void onChanges(m, "discard"); }}>{t("破棄")}</button>
             </div>
             {prOpen && !ch.prUrl && (
@@ -516,27 +533,27 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
     const p = m.policy;
     const run = runs?.[m.chatId] && runs[m.chatId].id === p.runId ? runs[m.chatId] : undefined;
     const statusOf = (i: number) => run?.tasks[i]?.status;
-    const chip = (s?: string) => (s === "done" ? "✔ 完了" : s === "failed" ? "✘ 失敗" : s === "running" ? "実行中…" : "待ち");
+    const chip = (s?: string) => (s === "done" ? t("✔ 完了") : s === "failed" ? t("✘ 失敗") : s === "running" ? t("実行中…") : t("待ち"));
     return (
       <div className="policy-card" onContextMenu={onMsgContextMenu}>
-        <div className="pol-head">📋 方針（合議の結果）— {m.agentId ? agentName(m.agentId) : ""}</div>
+        <div className="pol-head">📋 {t("方針（合議の結果）")} — {m.agentId ? agentName(m.agentId) : ""}</div>
         {p.approach && <div className="pol-approach"><Markdown text={disp(p.approach)} baseDir={baseDir} remoteMode={remoteMode} openBrowserUrl={openBrowserUrl} /></div>}
         <div className="pol-tasks">
-          {p.tasks.map((t, i) => (
+          {p.tasks.map((task, i) => (
             <div key={i} className="pol-task">
               <span className="pol-idx">{i + 1}</span>
-              <span className="pol-title">{t.title}</span>
-              {t.dependsOn.length > 0 && <span className="pol-dep">依存：{t.dependsOn.map((d) => d + 1).join("・")}</span>}
+              <span className="pol-title">{task.title}</span>
+              {task.dependsOn.length > 0 && <span className="pol-dep">{tf("依存：{tasks}", { tasks: task.dependsOn.map((d) => d + 1).join(", ") })}</span>}
               {p.state === "pending" ? (
                 <>
-                  <select value={t.agentId} onChange={(e) => onPolicyTask(m, i, { agentId: e.target.value })}>
+                  <select value={task.agentId} onChange={(e) => onPolicyTask(m, i, { agentId: e.target.value })}>
                     {adapters.map((a) => <option key={a.id} value={a.id}>{agentName(a.id)}</option>)}
                   </select>
                   <button className="mini" onClick={() => onPolicyTask(m, i, null)}>✕</button>
                 </>
               ) : (
                 <>
-                  <span className="pol-agent">{agentName(t.agentId)}</span>
+                  <span className="pol-agent">{agentName(task.agentId)}</span>
                   {p.state === "running" && <span className={`task-chip ${statusOf(i) ?? "queued"}`}>{chip(statusOf(i))}</span>}
                 </>
               )}
@@ -545,13 +562,13 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
         </div>
         {p.state === "pending" && (
           <div className="ap-actions">
-            <button className="allow" onClick={() => onPolicy(m, "run")}>この方針で実行</button>
-            <button className="deny" onClick={() => onPolicy(m, "cancel")}>やめる</button>
+            <button className="allow" onClick={() => onPolicy(m, "run")}>{t("この方針で実行")}</button>
+            <button className="deny" onClick={() => onPolicy(m, "cancel")}>{t("やめる")}</button>
           </div>
         )}
-        {p.state === "running" && <div className="dim small">実行中です。進捗は右ペインの「タスク」タブで見られます。</div>}
-        {p.state === "done" && <div className="ap-done">→ 完了しました</div>}
-        {p.state === "cancelled" && <div className="ap-done">→ 取りやめました</div>}
+        {p.state === "running" && <div className="dim small">{t("実行中です。進捗は右ペインの「タスク」タブで見られます。")}</div>}
+        {p.state === "done" && <div className="ap-done">{t("→ 完了しました")}</div>}
+        {p.state === "cancelled" && <div className="ap-done">{t("→ 取りやめました")}</div>}
       </div>
     );
   }
@@ -559,13 +576,13 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
     const a = m.approval;
     return (
       <div className="approval-card" onContextMenu={onMsgContextMenu}>
-        <div className="ap-head">{a.kind === "question" ? "質問" : "承認リクエスト"}（{a.kind}）— {m.agentId ? agentName(m.agentId) : ""}</div>
+        <div className="ap-head">{a.kind === "question" ? t("質問") : `${t("承認リクエスト")} (${a.kind})`} — {m.agentId ? agentName(m.agentId) : ""}</div>
         <div className="ap-summary">{a.summary}</div>
         {a.detail && <pre className="ap-detail">{a.detail}</pre>}
-        {a.decision ? <div className="ap-done">→ {a.decision}</div> : (
+        {a.decision ? <div className="ap-done">→ {choiceLabel(a.decision)}</div> : (
           <div className="ap-actions">
             {a.choices.map((c) => (
-              <button key={c} className={c === "deny" ? "deny" : "allow"} onClick={() => onApproval(m, c)}>{c}</button>
+              <button key={c} className={c === "deny" ? "deny" : "allow"} onClick={() => onApproval(m, c)}>{choiceLabel(c)}</button>
             ))}
           </div>
         )}
@@ -574,7 +591,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
   }
   if (m.kind === "user") {
     return (
-      <div className="row user" onContextMenu={onMsgContextMenu}>
+      <div className="row user" data-msg-id={m.id} onContextMenu={onMsgContextMenu}>
         {m.files && m.files.length > 0 && (
           <div className="user-files-row">
             {m.files.map((f, i) => {
@@ -621,7 +638,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
   const aid = m.agentId ?? "claude-code";
   const reactionEntries = Object.entries(m.reactions ?? {}).filter(([, who]) => who.length > 0);
   return (
-    <div className="row agent" onContextMenu={onMsgContextMenu}>
+    <div className="row agent" data-msg-id={m.id} onContextMenu={onMsgContextMenu}>
       <AgentAvatar id={aid} label={agentName(aid)} avatars={avatars} frames={frames} />
       <div className="agent-col">
         <div className="agent-label">{agentName(aid)}</div>
@@ -639,7 +656,7 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
             {REACTION_EMOJIS.map((e) => (
               <button key={e} className="react-btn" onClick={() => { onReact(m, e); setMenuOpen(false); }}>{e}</button>
             ))}
-            <button className="reply-btn" onClick={() => { onReply(m); setMenuOpen(false); }}>↩ 返信</button>
+            <button className="reply-btn" onClick={() => { onReply(m); setMenuOpen(false); }}>{t("↩ 返信")}</button>
           </div>
         )}
         {reactionEntries.length > 0 && (
@@ -657,7 +674,12 @@ function MsgRowImpl({ m, agentName, defaultPrTitle, changesDisabled, peerId, bas
   );
 }
 
-export const MsgRow = React.memo(MsgRowImpl, (prev, next) => (
+// Standard approval answers are translated; a question's own options are shown as written.
+const choiceLabel = (choice: string): string => (choice === "allow" ? t("許可") : choice === "deny" ? t("拒否") : choice);
+
+export const MsgRow = React.memo((props: React.ComponentProps<typeof MsgRowImpl>) => (
+  <ErrorBoundary area="message" variant="row" resetKey={props.m}><MsgRowImpl {...props} /></ErrorBoundary>
+), (prev, next) => (
   prev.m === next.m
   && prev.avatars === next.avatars
   && prev.frames === next.frames

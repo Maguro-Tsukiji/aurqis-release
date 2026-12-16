@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 
+from cli_locate import inspect_cli
 from native import AppServer, NativeError, disabled_plugins, sync_plugin_config
 
 PROTOCOL_VERSION = '1'
@@ -404,6 +405,7 @@ class CodexAdapter:
             'limits': {'approvalTimeoutSec': self.approval_timeout_sec},
             'plugins': plugins,
             'pluginsNote': '個別の無効化は Codex 共通の設定（config.toml）へ書き込むため、単体の Codex にも反映されます。',
+            'cli': inspect_cli(self.cli),
         }
 
     def auth_status(self):

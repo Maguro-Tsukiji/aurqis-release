@@ -1,3 +1,4 @@
+import { t } from "../i18n.ts";
 import type { Project, UiState } from "../types";
 
 export type ProjectCommand =
@@ -18,15 +19,15 @@ export function updatePeerProject(state: UiState, cmd: Record<string, unknown>, 
   const name = typeof cmd.name === "string" ? cmd.name.trim() : "";
   if (cmd.type === "create-project") {
     const folder = typeof cmd.folder === "string" ? cmd.folder.trim() : "";
-    if (!folder || !name) return { state, error: "名前とフォルダを指定してください" };
+    if (!folder || !name) return { state, error: t("名前とフォルダを指定してください") };
     if (state.projects.some((p) => folderKey(p.folder) === folderKey(folder))) {
-      return { state, error: "このフォルダは登録済みです" };
+      return { state, error: t("このフォルダは登録済みです") };
     }
     const project: Project = { id: newId, folder, name, archived: false, collapsed: false };
     return { state: { ...state, projects: [...state.projects, project] }, projectId: newId };
   }
   const project = state.projects.find((p) => p.id === cmd.projectId);
-  if (!project) return { state, error: "プロジェクトが見つかりません" };
+  if (!project) return { state, error: t("プロジェクトが見つかりません") };
   const projectId = project.id;
   if (cmd.type === "delete-project") {
     const { [projectId]: oldTabs = [], ...openTabs } = state.openTabs;
@@ -46,6 +47,6 @@ export function updatePeerProject(state: UiState, cmd: Record<string, unknown>, 
   let patch: Partial<Project>;
   if (cmd.type === "rename-project" && name) patch = { name };
   else if (cmd.type === "archive-project" && typeof cmd.archived === "boolean") patch = { archived: cmd.archived };
-  else return { state, error: "プロジェクトの変更内容が無効です" };
+  else return { state, error: t("プロジェクトの変更内容が無効です") };
   return { state: { ...state, projects: state.projects.map((p) => p.id === projectId ? { ...p, ...patch } : p) }, projectId };
 }

@@ -85,6 +85,61 @@ impl TerminalSessions {
     }
 }
 
+// Reports a terminal's end once, whichever of the reader and the watcher sees it first.
+struct TermExit {
+    id: String,
+    stream_key: Option<String>,
+    emit: peer_protocol::PeerEventSink,
+    sent: std::sync::atomic::AtomicBool,
+}
+
+impl TermExit {
+    fn send(&self) {
+        if !self.sent.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            (self.emit)(
+                "term-exit",
+                json!({ "id": self.id, "streamKey": self.stream_key }),
+            );
+        }
+    }
+}
+
+// ConPTY keeps the output pipe open after the shell exits, so on Windows the
+// reader never sees an end of file and the exit has to be polled for.
+#[cfg(windows)]
+fn watch_terminal_exit(
+    owner: std::sync::Weak<TerminalSessions>,
+    exit: Arc<TermExit>,
+    output_count: Arc<std::sync::atomic::AtomicU64>,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    let _ = std::thread::Builder::new()
+        .name("terminal-exit".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let Some(sessions) = owner.upgrade() else { return };
+            // Closed by the user or a disconnect: the reader reports that end.
+            let Ok(entry) = sessions.entry(&exit.id) else { return };
+            let running = matches!(entry.child.lock().unwrap().try_wait(), Ok(None));
+            if running {
+                continue;
+            }
+            drop(entry);
+            // Let the last output reach the reader before the console is closed.
+            for _ in 0..20 {
+                let seen = output_count.load(Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(100));
+                if output_count.load(Ordering::SeqCst) == seen {
+                    break;
+                }
+            }
+            let _ = sessions.close(&exit.id);
+            exit.send();
+            return;
+        });
+}
+
 fn term_size(cols: u16, rows: u16) -> portable_pty::PtySize {
     portable_pty::PtySize {
         rows: rows.max(2),
@@ -147,8 +202,16 @@ fn spawn_pty_with_emitter(
     }
     drop(pair.slave);
 
-    let reader_id = id.clone();
     let owner = Arc::downgrade(&sessions);
+    let exit = Arc::new(TermExit {
+        id: id.clone(),
+        stream_key,
+        emit,
+        sent: std::sync::atomic::AtomicBool::new(false),
+    });
+    let output_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    #[cfg(windows)]
+    watch_terminal_exit(owner.clone(), exit.clone(), output_count.clone());
     let started = std::thread::Builder::new()
         .name("terminal-output".into())
         .spawn(move || {
@@ -158,22 +221,20 @@ fn spawn_pty_with_emitter(
                     Ok(0) => break,
                     Ok(n) => {
                         let data = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
-                        emit(
+                        (exit.emit)(
                             "term-output",
-                            json!({ "id": reader_id, "data": data, "streamKey": stream_key }),
+                            json!({ "id": exit.id, "data": data, "streamKey": exit.stream_key }),
                         );
+                        output_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
             if let Some(owner) = owner.upgrade() {
-                let _ = owner.close(&reader_id);
+                let _ = owner.close(&exit.id);
             }
-            emit(
-                "term-exit",
-                json!({ "id": reader_id, "streamKey": stream_key }),
-            );
+            exit.send();
         });
     if let Err(err) = started {
         let _ = sessions.close(&id);

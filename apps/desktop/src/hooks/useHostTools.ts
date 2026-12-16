@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { invokeOnTarget } from "../remote/rpc";
 import { showToast } from "../toast";
-import { t } from "../i18n";
+import { t, tf } from "../i18n";
 import { confirm } from "../confirm-dialog";
 import { autoApproveReasonLabel, evaluateApprovalPolicy } from "../approval-policy";
 import { capMessages } from "../state-storage";
@@ -65,7 +65,7 @@ export function useHostTools({
           ...prev,
           messages: capMessages([...prev.messages, {
             id: uid("m"), chatId, kind: "system" as const, ts: Date.now(), agentId, sessionId,
-            text: `${agentName(agentId)} の承認（${summary || a.kind}）を${autoApproveReasonLabel(res.reason)}で自動許可しました`,
+            text: tf("{name} の承認（{v}）を{v2}で自動許可しました", { name: agentName(agentId), v: summary || a.kind, v2: autoApproveReasonLabel(res.reason) }),
           }]),
         }
       : prev));
@@ -123,17 +123,17 @@ export function useHostTools({
       await invoke("tool_respond", { sessionId, callId, ok: res.ok, output: res.ok ? res.output : null, error: res.ok ? null : res.output });
     } catch { /* the turn already ended (interrupt/stop): the adapter answers not_found and drops it */ }
   };
-  const handleHostTool = async (chat: ChatThread, agentId: string, sessionId: string, t: { callId: string; name: string; args: Record<string, unknown> }) => {
+  const handleHostTool = async (chat: ChatThread, agentId: string, sessionId: string, call: { callId: string; name: string; args: Record<string, unknown> }) => {
     if (!stateRef.current.chats.some((c) => c.id === chat.id)) return;
     const policy = stateRef.current.agentPrefs?.[agentId]?.approval ?? "ask";
-    const label = toolLabel(t.name, t.args);
+    const label = toolLabel(call.name, call.args);
     const autoNote = () =>
       setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
         ? {
             ...prev,
             messages: capMessages([...prev.messages, {
               id: uid("m"), chatId: chat.id, kind: "system" as const, ts: Date.now(), agentId, sessionId,
-              text: `${agentName(agentId)} のツール実行（${label}）をポリシー「${policy === "auto-all" ? "すべて自動" : "ファイル変更は自動"}」で自動許可しました`,
+              text: tf("{name} のツール実行（{label}）をポリシー「{v}」で自動許可しました", { name: agentName(agentId), label, v: policy === "auto-all" ? t("すべて自動") : t("ファイル変更は自動") }),
             }]),
           }
         : prev));
@@ -141,36 +141,36 @@ export function useHostTools({
     // session's working folder always asks the user first, whatever
     // the approval policy says. Approval executes this one call with
     // the scope lifted; denial answers the call with an error.
-    if (HOST_PATH_TOOLS.has(t.name)) {
+    if (HOST_PATH_TOOLS.has(call.name)) {
       let scope: { outside: boolean; path: string } | null = null;
-      try { scope = await invoke<{ outside: boolean; path: string }>("host_tool_scope", { sessionId, name: t.name, args: t.args }); } catch { scope = null; }
+      try { scope = await invoke<{ outside: boolean; path: string }>("host_tool_scope", { sessionId, name: call.name, args: call.args }); } catch { scope = null; }
       if (!stateRef.current.chats.some((c) => c.id === chat.id)) return;
       if (scope?.outside) {
-        const a = t.args as { path?: string; content?: string; old_text?: string; new_text?: string };
-        const extra = t.name === "write_file"
+        const a = call.args as { path?: string; content?: string; old_text?: string; new_text?: string };
+        const extra = call.name === "write_file"
           ? `\n\n${String(a.content ?? "").slice(0, 2000)}`
-          : t.name === "edit_file"
+          : call.name === "edit_file"
             ? `\n- ${String(a.old_text ?? "").slice(0, 500)}\n+ ${String(a.new_text ?? "").slice(0, 500)}`
             : "";
         setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
           ? {
               ...prev,
               messages: capMessages([...prev.messages, {
-                id: uid("m"), chatId: chat.id, kind: "approval" as const, text: `ツール実行（作業フォルダ外）: ${label}`, ts: Date.now(), agentId, sessionId,
-                approval: { approvalId: `hosttool-${t.callId}`, kind: "tool", summary: label, detail: `作業フォルダの外のパスです:\n${scope.path}${extra}`, choices: ["allow", "deny"], hostTool: { callId: t.callId, name: t.name, args: t.args, outOfScope: true } },
+                id: uid("m"), chatId: chat.id, kind: "approval" as const, text: tf("ツール実行（作業フォルダ外）: {label}", { label }), ts: Date.now(), agentId, sessionId,
+                approval: { approvalId: `hosttool-${call.callId}`, kind: "tool", summary: label, detail: tf("作業フォルダの外のパスです:\n{v}{extra}", { v: scope.path, extra }), choices: ["allow", "deny"], hostTool: { callId: call.callId, name: call.name, args: call.args, outOfScope: true } },
               }]),
             }
           : prev));
         return;
       }
     }
-    if (HOST_READ_TOOLS.has(t.name)) {
-      void execHostTool(chat.id, agentId, sessionId, t.callId, t.name, t.args);
+    if (HOST_READ_TOOLS.has(call.name)) {
+      void execHostTool(chat.id, agentId, sessionId, call.callId, call.name, call.args);
       return;
     }
-    if (t.name === "write_file" || t.name === "edit_file") {
-      if (policy === "auto-files" || policy === "auto-all") { autoNote(); void execHostTool(chat.id, agentId, sessionId, t.callId, t.name, t.args); return; }
-    } else if (t.name === "run_command") {
+    if (call.name === "write_file" || call.name === "edit_file") {
+      if (policy === "auto-files" || policy === "auto-all") { autoNote(); void execHostTool(chat.id, agentId, sessionId, call.callId, call.name, call.args); return; }
+    } else if (call.name === "run_command") {
       const info = await getSessionInfo(sessionId);
       if (!stateRef.current.chats.some((c) => c.id === chat.id)) return;
       // The agent's current execAllow pref counts too, not only the
@@ -178,28 +178,28 @@ export function useHostTools({
       // toggle must end approval prompts for live sessions as well
       // (the approval policy above is already read live).
       const execPref = stateRef.current.agentPrefs?.[agentId]?.execAllow === true;
-      if (info?.mode !== "read-only" && (info?.exec === "allow" || execPref)) { void execHostTool(chat.id, agentId, sessionId, t.callId, t.name, t.args); return; }
-      if (policy === "auto-all") { autoNote(); void execHostTool(chat.id, agentId, sessionId, t.callId, t.name, t.args); return; }
+      if (info?.mode !== "read-only" && (info?.exec === "allow" || execPref)) { void execHostTool(chat.id, agentId, sessionId, call.callId, call.name, call.args); return; }
+      if (policy === "auto-all") { autoNote(); void execHostTool(chat.id, agentId, sessionId, call.callId, call.name, call.args); return; }
     } else {
       // A tool the host does not provide: answer with an error result
       // so the model can adapt instead of hanging.
-      void invoke("tool_respond", { sessionId, callId: t.callId, ok: false, output: null, error: `unknown tool: ${t.name}` }).catch(() => undefined);
+      void invoke("tool_respond", { sessionId, callId: call.callId, ok: false, output: null, error: `unknown tool: ${call.name}` }).catch(() => undefined);
       return;
     }
     // Approval card: the decision is routed back by respondApproval
     // through the hostTool payload on the approval state.
-    const a = t.args as { path?: string; content?: string; old_text?: string; new_text?: string; command?: string };
-    const detail = t.name === "run_command"
+    const a = call.args as { path?: string; content?: string; old_text?: string; new_text?: string; command?: string };
+    const detail = call.name === "run_command"
       ? String(a.command ?? "")
-      : t.name === "write_file"
+      : call.name === "write_file"
         ? `${a.path ?? ""}\n\n${String(a.content ?? "").slice(0, 2000)}`
         : `${a.path ?? ""}\n- ${String(a.old_text ?? "").slice(0, 500)}\n+ ${String(a.new_text ?? "").slice(0, 500)}`;
     setUi((prev) => (prev.chats.some((c) => c.id === chat.id)
       ? {
           ...prev,
           messages: capMessages([...prev.messages, {
-            id: uid("m"), chatId: chat.id, kind: "approval" as const, text: `ツール実行: ${label}`, ts: Date.now(), agentId, sessionId,
-            approval: { approvalId: `hosttool-${t.callId}`, kind: "tool", summary: label, detail, choices: ["allow", "deny"], hostTool: { callId: t.callId, name: t.name, args: t.args } },
+            id: uid("m"), chatId: chat.id, kind: "approval" as const, text: tf("ツール実行: {label}", { label }), ts: Date.now(), agentId, sessionId,
+            approval: { approvalId: `hosttool-${call.callId}`, kind: "tool", summary: label, detail, choices: ["allow", "deny"], hostTool: { callId: call.callId, name: call.name, args: call.args } },
           }]),
         }
       : prev));
@@ -225,7 +225,7 @@ export function useHostTools({
       return;
     }
     try { await invoke("approval_respond", { sessionId: m.sessionId, approvalId: m.approval.approvalId, decision }); }
-    catch (err) { if (activeChat) setUi((prev) => ({ ...prev, messages: [...prev.messages, { id: uid("m"), chatId: activeChat.id, kind: "system", text: `承認応答エラー: ${String(err)}`, ts: Date.now() }] })); }
+    catch (err) { if (activeChat) setUi((prev) => ({ ...prev, messages: [...prev.messages, { id: uid("m"), chatId: activeChat.id, kind: "system", text: tf("承認応答エラー: {error}", { error: String(err) }), ts: Date.now() }] })); }
   };
 
   // Task 2A: when approval policy or execAllow changes in Settings, /approval,
@@ -259,7 +259,7 @@ export function useHostTools({
       autoResolvedApprovalIdsRef.current.add(ap.approvalId);
       resolvedIds.add(m.id);
       const summary = (ap.summary ?? "").trim();
-      const label = ap.hostTool ? `ツール実行（${summary}）` : `承認（${summary || ap.kind}）`;
+      const label = ap.hostTool ? tf("ツール実行（{summary}）", { summary }) : tf("承認（{v}）", { v: summary || ap.kind });
       notes.push({
         id: uid("m"),
         chatId: m.chatId,
@@ -267,7 +267,7 @@ export function useHostTools({
         ts: Date.now(),
         agentId,
         sessionId: sid,
-        text: `${agentName(agentId)} の${label}を${autoApproveReasonLabel(res.reason)}で自動許可しました`,
+        text: tf("{name} の{label}を{v}で自動許可しました", { name: agentName(agentId), label, v: autoApproveReasonLabel(res.reason) }),
       });
       if (ap.hostTool) {
         const ht = ap.hostTool;
@@ -288,7 +288,7 @@ export function useHostTools({
                   id: uid("m"),
                   chatId: m.chatId,
                   kind: "system",
-                  text: `承認応答エラー: ${msg}`,
+                  text: tf("承認応答エラー: {error}", { error: msg }),
                   ts: Date.now(),
                 },
               ]),
@@ -339,7 +339,7 @@ export function useHostTools({
         messages: [
           ...prev.messages.map((m) => m.changes?.sessionId === sessionId
             ? { ...m, changes: { ...m.changes, prUrl: result.url } } : m),
-          { id: uid("m"), chatId: card.chatId, kind: "system", text: `PR を作成しました（${result.branch}）: ${result.url}`, ts: Date.now() },
+          { id: uid("m"), chatId: card.chatId, kind: "system", text: tf("PR を作成しました（{branch}）: {url}", { branch: result.branch, url: result.url }), ts: Date.now() },
         ],
       };
     });
@@ -379,8 +379,8 @@ export function useHostTools({
     const setGitText = beginGitDetail();
     try {
       const text = action === "testlog"
-        ? { status: "テスト出力（末尾）", diff: m.changes.test?.tail ?? "", testLog: true }
-        : { status: "worktree の変更（未マージ）", diff: await invokeOnTarget<string>(peerId, "worktree_diff", { sessionId }), worktreeSessionId: sessionId };
+        ? { status: t("テスト出力（末尾）"), diff: m.changes.test?.tail ?? "", testLog: true }
+        : { status: t("worktree の変更（未マージ）"), diff: await invokeOnTarget<string>(peerId, "worktree_diff", { sessionId }), worktreeSessionId: sessionId };
       if (!setGitText(text)) return null;
       const state = stateRef.current;
       const tab = resolveActiveRightTab(sanitizeRightTabs(state.rightTabs), state.activeRightTab);
@@ -388,7 +388,7 @@ export function useHostTools({
       openRightTab("diff", true);
     } catch (error) {
       if (!setGitText()) return null;
-      const text = `差分の取得に失敗しました: ${String(error)}`;
+      const text = tf("差分の取得に失敗しました: {error}", { error: String(error) });
       if (peerId) showToast(text, "error");
       else setUi((prev) => ({ ...prev, messages: [...prev.messages, { id: uid("m"), chatId: m.chatId, kind: "system", text, ts: Date.now() }] }));
     }
@@ -430,7 +430,7 @@ export function useHostTools({
           const checkLabel = `${res.pm ?? ""} ${res.failedCheck ?? "test"}`.trim();
           const failTest = {
             state: "fail" as const,
-            label: `✘ 検証失敗（${checkLabel}）`,
+            label: tf("✘ 検証失敗（{check}）", { check: checkLabel }),
             tail: res.tail,
           };
           setUi((prev) => ({
@@ -440,13 +440,13 @@ export function useHostTools({
           if (remote) {
             setUi((prev) => ({
               ...prev,
-              messages: [...prev.messages, { id: uid("m"), chatId: m.chatId, kind: "system", text: `検証（${checkLabel}）が失敗したためマージを中止しました。デスクトップから出力を確認してください。`, ts: Date.now() }],
+              messages: [...prev.messages, { id: uid("m"), chatId: m.chatId, kind: "system", text: tf("検証（{check}）が失敗したためマージを中止しました。デスクトップから出力を確認してください。", { check: checkLabel }), ts: Date.now() }],
             }));
             return null;
           }
           const forceOk = await confirm({
             title: t("検証が失敗しました"),
-            message: `マージ前の検証（${checkLabel}）が失敗したためマージを止めました。\n変更カードの「出力を見る」で詳細を確認できます。\n\n失敗を承知で強制マージしますか？`,
+            message: tf("マージ前の検証（{check}）が失敗したためマージを止めました。\n変更カードの「出力を見る」で詳細を確認できます。\n\n失敗を承知で強制マージしますか？", { check: checkLabel }),
             confirmLabel: t("失敗を承知でマージ"),
             cancelLabel: t("キャンセル"),
             danger: true,
@@ -477,7 +477,7 @@ export function useHostTools({
         if (action === "merge") onWorktreeMerged?.(m.chatId, m.agentId);
       }
     } catch (err) {
-      setUi((prev) => ({ ...prev, messages: [...prev.messages, { id: uid("m"), chatId: m.chatId, kind: "system", text: `${action === "merge" ? "マージ" : "破棄"}に失敗しました: ${String(err)}`, ts: Date.now() }] }));
+      setUi((prev) => ({ ...prev, messages: [...prev.messages, { id: uid("m"), chatId: m.chatId, kind: "system", text: tf("{v}に失敗しました: {error}", { v: action === "merge" ? t("マージ") : t("破棄"), error: String(err) }), ts: Date.now() }] }));
     }
     return null;
   };

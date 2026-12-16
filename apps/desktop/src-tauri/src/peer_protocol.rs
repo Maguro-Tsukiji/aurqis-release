@@ -143,10 +143,14 @@ pub fn is_tailnet_or_loopback_host(host: &str) -> bool {
 ///   `*.ts.net`) and loopback (`localhost`, `127.0.0.1`, `::1`).
 /// - Also accepts `aurqis://host:port` (normalized to `ws://host:port/ws`) and
 ///   bare `host:port` (normalized to `ws://host:port/ws` when Tailnet/loopback).
+/// - `ssh://[user@]host[:port][/AURQIS port]` connects through the user's ssh client.
 pub fn validate_peer_ws_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("接続先 URL を入力してください".to_string());
+    }
+    if trimmed.starts_with("ssh://") {
+        return Ok(crate::ssh_tunnel::SshTarget::parse(trimmed)?.url());
     }
     let normalized_input = if let Some(rest) = trimmed.strip_prefix("aurqis://") {
         format!("ws://{rest}")

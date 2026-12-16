@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { countChatArrivals, observeChatScroll } from "../chat-scroll";
+import { messageReveal } from "../message-reveal";
 import { t } from "../i18n";
 import type { Msg } from "../types";
 
@@ -39,6 +40,17 @@ export function ChatMessageList({ children, messages, dashboard, terminalHeight 
     const arrivals = countChatArrivals(previous, messages);
     if (arrivals) setUnseen(n => n + arrivals);
   }, [messages]);
+
+  const revealId = useSyncExternalStore(messageReveal.subscribe, messageReveal.current);
+  useLayoutEffect(() => {
+    if (!revealId || !scroll.current) return;
+    const row = content.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(revealId)}"]`);
+    if (!row) return;
+    scroll.current.reveal(row);
+    row.classList.add("revealed");
+    window.setTimeout(() => row.classList.remove("revealed"), 2000);
+    messageReveal.done(revealId);
+  }, [revealId, messages]);
 
   return <>
     <div className={dashboard ? "messages" : "messages chat-col"} ref={viewport}

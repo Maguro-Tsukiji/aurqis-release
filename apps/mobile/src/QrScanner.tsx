@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 
@@ -66,7 +67,7 @@ export function QrScannerModal({
     const start = async () => {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
         setCamState("error");
-        setErrMsg("このブラウザではカメラを利用できません。下の「画像から読み取る」または標準カメラをお使いください。");
+        setErrMsg(tr("このブラウザではカメラを利用できません。下の「画像から読み取る」または標準カメラをお使いください。"));
         return;
       }
       try {
@@ -91,8 +92,8 @@ export function QrScannerModal({
         const msg = e instanceof Error ? e.message : "";
         setErrMsg(
           msg.includes("NotAllowed") || msg.includes("Permission")
-            ? "カメラへのアクセスが許可されていません。ブラウザの設定で許可するか、下の「画像から読み取る」をお使いください。"
-            : "カメラを起動できませんでした。標準カメラで QR コードを読み取るか、下の「画像から読み取る」をお使いください。",
+            ? tr("カメラへのアクセスが許可されていません。ブラウザの設定で許可するか、下の「画像から読み取る」をお使いください。")
+            : tr("カメラを起動できませんでした。標準カメラで QR コードを読み取るか、下の「画像から読み取る」をお使いください。"),
         );
       }
     };
@@ -122,7 +123,7 @@ export function QrScannerModal({
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
-        setErrMsg("画像の読み取りに失敗しました");
+        setErrMsg(tr("画像の読み取りに失敗しました"));
         return;
       }
       ctx.drawImage(img, 0, 0, w, h);
@@ -131,10 +132,10 @@ export function QrScannerModal({
       if (decoded?.data) {
         onScanRef.current(decoded.data);
       } else {
-        setErrMsg("画像から QR コードを検出できませんでした");
+        setErrMsg(tr("画像から QR コードを検出できませんでした"));
       }
     } catch {
-      setErrMsg("画像を読み込めませんでした");
+      setErrMsg(tr("画像を読み込めませんでした"));
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -144,18 +145,18 @@ export function QrScannerModal({
     <div className="sheet-bg" onClick={onClose}>
       <div className="sheet qr-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="qr-sheet-head">
-          <h3 className="sheet-title" style={{ margin: 0 }}>QR コードをスキャン</h3>
-          <button type="button" className="mini-btn" onClick={onClose}>閉じる</button>
+          <h3 className="sheet-title" style={{ margin: 0 }}>{tr("QR コードをスキャン")}</h3>
+          <button type="button" className="mini-btn" onClick={onClose}>{tr("閉じる")}</button>
         </div>
         <p className="pair-note">
-          デスクトップ版 AURQIS の「設定 → 共有とリモート」に表示された QR コードを枠内に合わせてください。
+          {tr("デスクトップ版 AURQIS の「設定 → 共有とリモート」に表示された QR コードを枠内に合わせてください。")}
         </p>
 
         {camState !== "error" && (
           <div className="qr-viewport">
             <video ref={videoRef} className="qr-video" playsInline muted autoPlay />
             <div className="qr-guide" aria-hidden="true" />
-            {camState === "starting" && <div className="qr-overlay-msg">カメラを起動しています…</div>}
+            {camState === "starting" && <div className="qr-overlay-msg">{tr("カメラを起動しています…")}</div>}
           </div>
         )}
 
@@ -163,7 +164,7 @@ export function QrScannerModal({
 
         <div className="qr-sheet-actions">
           <label className="btn-deny qr-file-btn">
-            画像から読み取る
+            {tr("画像から読み取る")}
             <input
               type="file"
               accept="image/*"

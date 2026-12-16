@@ -1,5 +1,26 @@
 {
   "bundle": {
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "resources": {
+      "../../../adapters/antigravity/*.py": "adapters/antigravity/",
+      "../../../adapters/antigravity/agent-adapter.json": "adapters/antigravity/agent-adapter.json",
+      "../../../adapters/antigravity/icon.png": "adapters/antigravity/icon.png",
+      "../../../adapters/claude-code/agent-adapter.json": "adapters/claude-code/agent-adapter.json",
+      "../../../adapters/claude-code/icon.png": "adapters/claude-code/icon.png",
+      "../../../adapters/claude-code/src/*.mjs": "adapters/claude-code/src/",
+      "../../../adapters/codex/*.py": "adapters/codex/",
+      "../../../adapters/codex/agent-adapter.json": "adapters/codex/agent-adapter.json",
+      "../../../adapters/codex/icon.png": "adapters/codex/icon.png",
+      "../../../adapters/decision/clef-flash/decision-adapter.json": "adapters/decision/clef-flash/decision-adapter.json",
+      "../../../adapters/decision/jev/decision-adapter.json": "adapters/decision/jev/decision-adapter.json",
+      "../../../adapters/dot/*.py": "adapters/dot/",
+      "../../../adapters/dot/icon.png": "adapters/dot/icon.png",
+      "../../../adapters/muse-queue/*.py": "adapters/muse-queue/",
+      "../../../adapters/muse-queue/agent-adapter.json": "adapters/muse-queue/agent-adapter.json",
+      "../../../adapters/muse-queue/icon.png": "adapters/muse-queue/icon.png",
+      "../../../adapters/opencode/*.py": "adapters/opencode/",
+      "../../../adapters/opencode/agent-adapter.json": "adapters/opencode/agent-adapter.json",
+      "../../../adapters/opencode/icon.png": "adapters/opencode/icon.png"
+    }
   }
 }

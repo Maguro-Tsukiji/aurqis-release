@@ -9,6 +9,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { ClaudeCodeAdapter, AdapterError, PROTOCOL_VERSION } from './core.mjs';
+import { resolveCli } from './cli_locate.mjs';
 
 function parseArgs(argv) {
   const o = {};
@@ -29,7 +30,7 @@ const defaultState = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(
 const adapter = new ClaudeCodeAdapter({
   stateDir: opts.stateDir || process.env.AURQIS2_CLAUDE_STATE_DIR || defaultState,
   configDir: opts.configDir || null,
-  cli: opts.cli || 'claude',
+  cli: resolveCli(opts.cli || process.env.AURQIS2_CLAUDE_CLI || 'claude'),
   ...(Number.isFinite(opts.approvalTimeoutSec) && opts.approvalTimeoutSec > 0 ? { approvalTimeoutSec: opts.approvalTimeoutSec } : {}),
 });
 

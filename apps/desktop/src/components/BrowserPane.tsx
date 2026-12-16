@@ -1,8 +1,9 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { normalizeExternalHttpUrl } from "@aurqis2/ui/chat-links";
 import { t } from "../i18n";
 import { showToast } from "../toast";
-import { attachBrowser, type BrowserHandle } from "../browser-host";
+import { attachBrowser, supportsBrowserCapture, supportsElementPick, type BrowserHandle } from "../browser-host";
+import { formatPickedElement } from "../element-context";
 import { copyTextWithToast, DEFAULT_BROWSER_URL, openExternalUrl } from "../helpers";
 import type { BrowserTabState } from "../types";
 import { BrowserActionIco, ExternalLinkIco } from "./Icons";
@@ -10,7 +11,8 @@ import "./BrowserPane.css";
 
 interface BrowserPaneProps {
   tab: BrowserTabState;
-  insertUrl?: (url: string) => void;
+  /** Puts text into the open thread's draft. */
+  insertText?: (text: string) => void;
   pageUrl?: string | null;
   onPageUrlChange: (requested: string, url: string | null | undefined) => void;
   attachScreenshot?: (file: File) => Promise<void>;
@@ -23,7 +25,7 @@ interface BrowserPaneProps {
   dragging: boolean;
 }
 
-export function BrowserPane({ tab, active, insertUrl, pageUrl, onPageUrlChange, attachScreenshot, onNavigate, onTitleChange, onHistoryMove, rightExpanded, leftOpen, dragging }: BrowserPaneProps) {
+export function BrowserPane({ tab, active, insertText, pageUrl, onPageUrlChange, attachScreenshot, onNavigate, onTitleChange, onHistoryMove, rightExpanded, leftOpen, dragging }: BrowserPaneProps) {
   const surface = useRef<HTMLTextAreaElement>(null);
   const handle = useRef<BrowserHandle | null>(null);
   const currentUrl = useRef(tab.url);
@@ -33,6 +35,7 @@ export function BrowserPane({ tab, active, insertUrl, pageUrl, onPageUrlChange, 
   const editingAddress = useRef(false);
   const [address, setAddress] = useState(tab.url);
   const [capturing, setCapturing] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [ready, setReady] = useState(false);
   const reportPageUrl = useEffectEvent(onPageUrlChange);
   const [validation, setValidation] = useState("");
@@ -115,6 +118,35 @@ export function BrowserPane({ tab, active, insertUrl, pageUrl, onPageUrlChange, 
     } finally { setCapturing(false); }
   }
 
+  async function pick() {
+    const browser = handle.current;
+    if (!browser || !insertText) return;
+    if (picking) { browser.cancelPick(); return; }
+    setPicking(true);
+    try {
+      const picked = await browser.pickElement();
+      if (!picked) return;
+      insertText(formatPickedElement(picked.element));
+      if (picked.image) await attachScreenshot?.(picked.image);
+    } catch {
+      showToast(t("要素を選択できませんでした"), "error");
+    } finally { setPicking(false); }
+  }
+
+  useEffect(() => {
+    if (!picking) return;
+    const browser = handle.current;
+    if (!active) { browser?.cancelPick(); return; }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      browser?.cancelPick();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picking, active]);
+
   const refreshLabel = failure ? t("再接続") : t("再読み込み");
   return (
     <section className={`browser-pane${failure ? " failed" : ""}`} aria-label={t("ブラウザ")}>
@@ -146,9 +178,15 @@ export function BrowserPane({ tab, active, insertUrl, pageUrl, onPageUrlChange, 
         <button type="submit">{t("移動")}</button>
         <button type="button" title={t("URL をコピー")} aria-label={t("URL をコピー")}
           disabled={!committed} onClick={() => committed && copyTextWithToast(committed, t("URL をコピーしました"))}><BrowserActionIco kind="copy" /></button>
-        {insertUrl && <button type="button" aria-label={t("URL を入力欄に挿入")} title={t("URL を入力欄に挿入")}
-          disabled={!committed} onClick={() => committed && insertUrl(committed)}>↳</button>}
-        {attachScreenshot && window.webkit?.messageHandlers?.aurqisBrowserScreenshot &&
+        {insertText && <button type="button" aria-label={t("URL を入力欄に挿入")} title={t("URL を入力欄に挿入")}
+          disabled={!committed} onClick={() => committed && insertText(committed)}>↳</button>}
+        {insertText && supportsElementPick() &&
+          <button type="button" className={picking ? "on" : ""} aria-pressed={picking}
+            title={picking ? t("要素の選択をやめる（Esc）") : t("要素を選んで入力欄に追加")} aria-label={t("要素を選んで入力欄に追加")}
+            disabled={!active || !ready || !!failure} onClick={() => void pick()}>
+            <BrowserActionIco kind="pick" />
+          </button>}
+        {attachScreenshot && supportsBrowserCapture() &&
           <button type="button" title={t("スクリーンショットを添付")} aria-label={t("スクリーンショットを添付")}
             disabled={!active || !ready || !!failure || capturing} onClick={() => void capture()}>
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
@@ -162,6 +200,7 @@ export function BrowserPane({ tab, active, insertUrl, pageUrl, onPageUrlChange, 
         <span role="alert">{validation || failure}</span>
         {failure && <button type="button" onClick={reconnect}>{t("再接続")}</button>}
       </div>}
+      {picking && <div className="browser-pick-hint" role="status">{t("ページ上の要素をクリックしてください。Esc で中止します。")}</div>}
       <textarea className="browser-surface" aria-label={t("ブラウザ入力面")} ref={surface}
         tabIndex={active && !failure ? 0 : -1} autoCorrect="off" autoCapitalize="none" spellCheck={false} />
     </section>

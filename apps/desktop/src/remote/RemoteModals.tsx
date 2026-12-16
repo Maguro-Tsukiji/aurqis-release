@@ -268,6 +268,9 @@ export function AddRemotePeerModal({
         <p className="dim small" style={{ marginTop: 4 }}>
           {t("手動で追加する場合は、接続先マシンの設定 ＞ 共有とリモート で発行した接続文字列または URL と 6 桁コードを入力してください。")}
         </p>
+        <p className="dim small">
+          {t("SSH でだけ届くマシンには、接続先 URL に ssh://ユーザー名@ホスト名 と入力します。接続先でも AURQIS を起動して共有を有効にし、SSH 鍵でのサインインを済ませておいてください。画面のないサーバーでは aurqis2 serve で起動すると、接続コードが表示されます。")}
+        </p>
 
         <label>{t("接続文字列を貼り付け（自動入力）")}</label>
         <input
@@ -293,7 +296,7 @@ export function AddRemotePeerModal({
           value={url}
           disabled={busy}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="ws://100.x.y.z:18420/ws"
+          placeholder="ws://100.x.y.z:18420/ws / ssh://user@host"
         />
 
         <label>{t("6桁の接続コード")}</label>
@@ -435,7 +438,7 @@ export function RemoteParticipantsModal({
         </p>
         {picked.length >= 2 && (
           <p className="dim small">
-            {t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer / Observer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}
+            {t("複数エージェントスレッドでは各エージェントの Role（Conductor / Executor / Reviewer）を設定できます。全員の Role が決定するまで開発作業には着手しません。Conductor は他のエージェントの Role を設定できます。")}
           </p>
         )}
         {agents.map((a) => {
@@ -856,6 +859,7 @@ export function RemoteSettingsSection({
                         isEn ? "en-US" : "ja-JP",
                         { hour12: false },
                       )}`}
+                  {d.push && ` ・ ${t("プッシュ通知オン")}`}
                 </span>
                 <div className="remote-device-acts">
                   {d.online && (

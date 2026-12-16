@@ -65,7 +65,7 @@ export function AvatarEditor({ name, url, initial, onSave, onClose }: {
             onChange={(e) => setFrame((f) => clamp({ ...f, scale: Number(e.target.value) / 100 }))} />
           <button className="mini" onClick={() => setFrame((f) => clamp({ ...f, scale: Math.round(f.scale * 10 + 1) / 10 }))}>＋</button>
         </div>
-        <p className="dim small">{Math.round(frame.scale * 100)}% ・ {t("ドラッグで位置、スライダーやホイールで拡大・縮小")}</p>
+        <p className="dim small">{Math.round(frame.scale * 100)}% · {t("ドラッグで位置、スライダーやホイールで拡大・縮小")}</p>
         <button className="mini" onClick={() => setFrame(IDENTITY_FRAME)}>{t("中央・100%に戻す")}</button>
       </div>
     </div>

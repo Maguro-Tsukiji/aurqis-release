@@ -1,3 +1,5 @@
+import { failureNote } from "../stored-text";
+import { t, tf } from "../i18n";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resolveTurnSendOverrides } from "../approval-policy";
@@ -67,7 +69,7 @@ export function useConsultationRun({
     } catch (err) {
       relayMarks.current.delete(busyKey(chat.id, agentId));
       setBusy((prev) => ({ ...prev, [busyKey(chat.id, agentId)]: false }));
-      sysNote(chat.id, `${nameOf(agentId)} へ届けられませんでした: ${String(err)}`);
+      sysNote(chat.id, tf("{name} へ届けられませんでした: {error}", { name: nameOf(agentId), error: String(err) }));
       return false;
     }
   };
@@ -124,7 +126,7 @@ export function useConsultationRun({
       }
     } catch (err) {
       startedTasks.current.delete(key);
-      updateRun(chat.id, (r) => ({ ...r, tasks: r.tasks.map((t, i) => (i === taskIdx ? { ...t, status: "failed" as const, log: [...t.log, `開始エラー: ${String(err)}`] } : t)) }));
+      updateRun(chat.id, (r) => ({ ...r, tasks: r.tasks.map((t, i) => (i === taskIdx ? { ...t, status: "failed" as const, log: [...t.log, tf("開始エラー: {error}", { error: String(err) })] } : t)) }));
       setTimeout(() => { void pumpRun(chat.id); }, 60);
     }
   };
@@ -137,9 +139,9 @@ export function useConsultationRun({
     if (run.tasks.some((t) => t.status === "queued" && t.dependsOn.some((d) => !run.tasks[d] || run.tasks[d].status === "failed"))) {
       updateRun(chatId, (r) => ({
         ...r,
-        tasks: r.tasks.map((t) => (t.status === "queued" && t.dependsOn.some((d) => !r.tasks[d] || r.tasks[d].status === "failed")
-          ? { ...t, status: "failed" as const, log: [...t.log, "依存タスクが失敗したため実行しませんでした"] }
-          : t)),
+        tasks: r.tasks.map((task) => (task.status === "queued" && task.dependsOn.some((d) => !r.tasks[d] || r.tasks[d].status === "failed")
+          ? { ...task, status: "failed" as const, log: [...task.log, t("依存タスクが失敗したため実行しませんでした")] }
+          : task)),
       }));
     }
     const fresh = stateRef.current.runs?.[chatId] ?? run;
@@ -193,7 +195,7 @@ export function useConsultationRun({
         break;
       }
       case "message.completed": {
-        if (e.text) appendTaskLog(ref.chatId, ref.taskIdx, `報告: ${e.text.slice(0, 400)}`);
+        if (e.text) appendTaskLog(ref.chatId, ref.taskIdx, tf("報告: {v}", { v: e.text.slice(0, 400) }));
         break;
       }
       case "approval.requested": {
@@ -203,7 +205,7 @@ export function useConsultationRun({
           ? {
               ...prev,
               messages: capMessages([...prev.messages, {
-                id: uid("m"), chatId: ref.chatId, kind: "approval" as const, text: a.summary ?? "承認リクエスト", ts: Date.now(),
+                id: uid("m"), chatId: ref.chatId, kind: "approval" as const, text: a.summary ?? t("承認リクエスト"), ts: Date.now(),
                 agentId: ref.agentId, sessionId,
                 approval: { approvalId: a.approvalId, kind: a.kind, summary: a.summary, detail: a.detail, choices: a.choices ?? ["allow", "deny"] },
               }]),
@@ -227,8 +229,8 @@ export function useConsultationRun({
       }
       case "turn.failed":
       case "session.failed": {
-        const f = e as { errorKind?: string; message?: string };
-        appendTaskLog(ref.chatId, ref.taskIdx, `失敗: ${f.errorKind ?? ""} ${f.message ?? ""}`);
+        const f = e as { errorKind?: string; detail?: string };
+        appendTaskLog(ref.chatId, ref.taskIdx, failureNote(nameOf(ref.agentId), f));
         updateRun(ref.chatId, (r) => ({ ...r, tasks: r.tasks.map((t, i) => (i === ref.taskIdx && t.status === "running" ? { ...t, status: "failed" as const } : t)) }));
         setTimeout(() => { void pumpRun(ref.chatId); }, 60);
         break;
@@ -252,7 +254,7 @@ export function useConsultationRun({
             ...prev,
             messages: capMessages([...prev.messages, {
               id: cardId, chatId, kind: "changes" as const, text: "", ts: Date.now(), agentId, sessionId,
-              changes: { sessionId, files: st.files ?? [], fileChanges: st.fileChanges, worktreePath: st.path, stat: st.stat ?? "", shortStat: st.shortStat ?? "", ahead: st.ahead ?? 0, test: { state: "running" as const, label: "テスト実行中…" } },
+              changes: { sessionId, files: st.files ?? [], fileChanges: st.fileChanges, worktreePath: st.path, stat: st.stat ?? "", shortStat: st.shortStat ?? "", ahead: st.ahead ?? 0, test: { state: "running" as const, label: t("テスト実行中…") } },
             }]),
           }
         : prev));
@@ -266,8 +268,8 @@ export function useConsultationRun({
         const test = !tr.hasTest
           ? { state: "none" as const, label: "" }
           : tr.ok
-            ? { state: "pass" as const, label: `✔ 検証合格（${tr.pm ?? ""} ${checkNames}）` }
-            : { state: "fail" as const, label: `✘ 検証失敗（${tr.pm ?? ""} ${failedName}）`, tail: tr.tail };
+            ? { state: "pass" as const, label: tf("✔ 検証合格（{v} {check}）", { v: tr.pm ?? "", check: checkNames }) }
+            : { state: "fail" as const, label: tf("✘ 検証失敗（{v} {failedName}）", { v: tr.pm ?? "", failedName }), tail: tr.tail };
         setUi((prev) => ({
           ...prev,
           messages: prev.messages.map((x) => (x.id === cardId && x.changes ? { ...x, changes: { ...x.changes, test } } : x)),
@@ -287,7 +289,7 @@ export function useConsultationRun({
     if (action === "cancel") {
       setUi((prev) => ({ ...prev, messages: prev.messages.map((x) => (x.id === m.id && x.policy ? { ...x, policy: { ...x.policy, state: "cancelled" as const } } : x)) }));
       deleteRun(chatId);
-      sysNote(chatId, "方針は取りやめました");
+      sysNote(chatId, t("方針は取りやめました"));
       return;
     }
     setUi((prev) => ({ ...prev, messages: prev.messages.map((x) => (x.id === m.id && x.policy ? { ...x, policy: { ...x.policy, state: "running" as const } } : x)) }));

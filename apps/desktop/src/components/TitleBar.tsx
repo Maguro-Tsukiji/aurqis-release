@@ -180,9 +180,9 @@ export function TitleBar({
             <>
               <div className="ws-overlay" onClick={() => setWsMenuOpen(false)} />
               <div className="ws-menu">
-                <div className="ws-menu-title">ワークスペース</div>
+                <div className="ws-menu-title">{t("ワークスペース")}</div>
                 <button className={!isRemoteActive && ui.activeWorkspace === HOME_WS ? "on" : ""} onClick={() => { setWsMenuOpen(false); switchWorkspace(HOME_WS); }}>
-                  ホーム（ダッシュボード）{!isRemoteActive && ui.activeWorkspace === HOME_WS ? " ✓" : ""}
+                  {t("ホーム（ダッシュボード）")}{!isRemoteActive && ui.activeWorkspace === HOME_WS ? " ✓" : ""}
                 </button>
                 {ui.projects.filter((p) => !p.archived).map((p) => (
                   <button key={p.id} className={!isRemoteActive && ui.activeWorkspace === p.id ? "on" : ""} title={p.folder}
@@ -248,7 +248,7 @@ export function TitleBar({
                   );
                 })}
                 <div className="ws-menu-sep" />
-                <button onClick={() => { setWsMenuOpen(false); setModal({ kind: "project" }); }}>＋ プロジェクトを追加</button>
+                <button onClick={() => { setWsMenuOpen(false); setModal({ kind: "project" }); }}>{t("＋ プロジェクトを追加")}</button>
               </div>
             </>
           )}

@@ -1,6 +1,6 @@
 [package]
 name = "aurqis2"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 
@@ -14,6 +14,9 @@ windows-underlay = []
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -37,8 +40,11 @@ base64 = "0.22"
 rfd = "0.15"
 ureq = "2"
 getrandom = "0.2"
-tokio = { version = "1", features = ["net", "sync", "time", "rt-multi-thread", "macros", "io-util"] }
+dirs = "7"
+tokio = { version = "1", features = ["net", "sync", "time", "rt-multi-thread", "macros", "io-util", "process", "signal"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 futures-util = "0.3"
 sha2 = "0.10"
+ring = "0.17"
 url = "2"
+tauri-plugin-notification = "2"

@@ -1,3 +1,4 @@
+import { failureNote, isFailureNote, isUntitledThread } from "./stored-text";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { addUsage, usageFromEvent } from "./usage";
@@ -7,7 +8,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
-import { t, setLang, currentLang } from "./i18n";
+import { t, setLang, currentLang, tf } from "./i18n";
 import {
   type PeerChat,
   type PeerHostStatus,
@@ -35,6 +36,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ToastNotice } from "./ToastNotice";
 import { showToast } from "./toast";
+import { persistState, type PersistResult } from "./persist";
 import { ContextMenu } from "./ContextMenu";
 import { closeContextMenu, isEditableTextTarget, openContextMenu, type ContextMenuItem } from "./context-menu";
 import {
@@ -71,11 +73,8 @@ import {
 } from "./thread-roles";
 import {
   appendDecisionLog,
-  applyDecisionLogMutations,
   formatDecisionLogBlock,
-  formatThreadSummaryBlock,
   formatWorktreeReviewContext,
-  normalizeThreadSummary,
   removeDecisionLogEntry,
   updateDecisionLogEntry,
   type WorktreeStatusLike,
@@ -100,7 +99,6 @@ import type {
   DecisionCredState,
   DecisionManifest,
   DescribeResult,
-  LegacySecrets,
   Msg,
   MsgAttachment,
   MsgFileAttachment,
@@ -140,9 +138,9 @@ import {
   sanitizeRightTabs,
   uid,
   userDisplayName,
-  wsOfChat,
-} from "./helpers";
+  wsOfChat} from "./helpers";
 import { filterMentionCandidates } from "./mentions";
+import { onNextFrame } from "./next-frame";
 import { isBrowserRightTab, isBrowserUnderlayActive, reduceRightTabs } from "./right-tabs";
 const SettingsLayer = React.lazy(() => import("./settings/SettingsLayer").then((m) => ({ default: m.SettingsLayer })));
 const ModalLayer = React.lazy(() => import("./components/ModalLayer").then((m) => ({ default: m.ModalLayer })));
@@ -167,6 +165,12 @@ import { useHostTools } from "./hooks/useHostTools";
 import { ChatPane } from "./components/ChatPane";
 import { readAppResource } from "./mcp-app-view";
 import { rightShortcut, type RightShortcut } from "./right-shortcuts";
+import { appShortcut, threadTabFor, type AppShortcut } from "./app-shortcuts";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { useDesktopNotifications } from "./hooks/useDesktopNotifications";
+import { useThreadHistory } from "./hooks/useThreadHistory";
+import { useAutomations } from "./hooks/useAutomations";
+import { messageReveal } from "./message-reveal";
 import { QuickOpen } from "./components/QuickOpen";
 import type { QuickOpenTarget } from "./components/QuickOpenData";
 
@@ -177,7 +181,7 @@ let DEFAULT_ROOT = "";
 
 // ---------- app ----------
 function App() {
-  const initialLoadRef = useRef<{ ui: UiState; legacySecrets: LegacySecrets } | null>(null);
+  const initialLoadRef = useRef<ReturnType<typeof loadInitialState> | null>(null);
   if (!initialLoadRef.current) initialLoadRef.current = loadInitialState();
   const [ui, setUiRaw] = useState<UiState>(() => initialLoadRef.current!.ui);
   const [secretsReady, setSecretsReady] = useState<boolean>(() => {
@@ -325,6 +329,7 @@ function App() {
       return chat ? { chat, labels: msgs.map(pendingLabel) } : null;
     })
     .filter((x): x is { chat: ChatThread; labels: string[] } => x !== null), [pendingByChat, ui.chats]);
+  useDesktopNotifications(ui, pendingByChat, busy);
   useEffect(() => { void invoke("set_taskbar_badge", { active: pendingTotal > 0 }).catch(() => undefined); }, [pendingTotal]);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const setChatDraft = (peerId: string | null, chatId: string, update: React.SetStateAction<string>) => {
@@ -587,6 +592,36 @@ function App() {
       setDecisionCredState(st);
     } catch { /* ignore */ }
   };
+  useEffect(() => {
+    let disposed = false;
+    let unSync: (() => void) | undefined;
+    void listen<{
+      selectedAdapter?: string;
+      syncedAdapters?: string[];
+      syncedKeys?: number;
+      fromHostName?: string;
+    }>("decision-creds-synced", (ev) => {
+      if (disposed) return;
+      const p = ev.payload ?? {};
+      const sel = typeof p.selectedAdapter === "string" ? p.selectedAdapter.trim() : "";
+      if (sel) {
+        setUi((prev) => (prev.decisionAdapter === sel ? prev : { ...prev, decisionAdapter: sel }));
+      }
+      void refreshDecisionCredState();
+      if (p.fromHostName) {
+        showToast(`${p.fromHostName} ${t("から意思決定アダプター設定を同期しました")}`);
+      }
+    })
+      .then((u) => {
+        if (disposed) u();
+        else unSync = u;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unSync?.();
+    };
+  }, []);
   const decisionRef = useRef<{ manifest: DecisionManifest | null; credState: DecisionCredState | null }>({ manifest: null, credState: null });
   decisionRef.current = {
     manifest: decisionAdapters.find((m) => m.id === ui.decisionAdapter) ?? null,
@@ -662,7 +697,7 @@ function App() {
     const d = new Date(untilMs);
     const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     setUi((prev) => (prev.chats.some((c) => c.id === chatId)
-      ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId, kind: "activity" as const, text: `${nameOf(agentId)} は使用量上限のため ${when} 頃まで通知を保留します`, ts: Date.now(), agentId }] }
+      ? { ...prev, messages: [...prev.messages, { id: uid("m"), chatId, kind: "activity" as const, text: tf("{name} は使用量上限のため {when} 頃まで通知を保留します", { name: nameOf(agentId), when }), ts: Date.now(), agentId }] }
       : prev));
   };
   const clearRateHold = (chatId: string, agentId: string, flush: boolean) => {
@@ -740,6 +775,7 @@ function App() {
 
   const persistTimerRef = useRef<number | null>(null);
   const persistDirtyRef = useRef(false);
+  const persistResultRef = useRef<PersistResult>("ok");
   const flushUiStorage = () => {
     if (!persistDirtyRef.current) return;
     persistDirtyRef.current = false;
@@ -747,10 +783,17 @@ function App() {
       window.clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(sanitizeUiForStorage(stateRef.current)));
-    } catch { /* ignore storage errors */ }
+    const result = persistState(localStorage, STORE_KEY, sanitizeUiForStorage(stateRef.current));
+    if (result !== persistResultRef.current) {
+      persistResultRef.current = result;
+      if (result !== "ok") nlog("storage.persist", { result });
+      if (result === "trimmed") showToast(t("保存領域がいっぱいのため、次回起動時に古い投稿の一部が表示されません。不要なスレッドを削除すると解消します。"), "error", 0);
+      if (result === "failed") showToast(t("保存領域がいっぱいで、変更を保存できていません。不要なスレッドを削除してください。"), "error", 0);
+    }
   };
+  useEffect(() => {
+    if (initialLoadRef.current?.damaged) showToast(t("保存データを読み込めなかったため、初期状態で起動しました。元のデータは「設定 ＞ データ」に保管しています。"), "error", 0);
+  }, []);
   useEffect(() => {
     if (!secretsReady) return;
     persistDirtyRef.current = true;
@@ -770,7 +813,9 @@ function App() {
     };
     window.addEventListener("beforeunload", flushUiStorage);
     document.addEventListener("visibilitychange", onHide);
+    const stopping = listen("serve-stopping", flushUiStorage);
     return () => {
+      void stopping.then((off) => off());
       window.removeEventListener("beforeunload", flushUiStorage);
       document.removeEventListener("visibilitychange", onHide);
       flushUiStorage();
@@ -831,7 +876,7 @@ function App() {
   }, []);
   useEffect(() => {
     applyThemeToDocument(ui);
-  }, [ui.theme, ui.customTheme, ui.customThemes]);
+  }, [ui.theme, ui.customTheme, ui.customThemes, ui.customCss, ui.customCssOff]);
   const resolvedTermTheme = useMemo(
     () => termThemeFor(ui),
     [ui.theme, ui.customTheme, ui.customThemes],
@@ -839,9 +884,11 @@ function App() {
   useEffect(() => {
     const root = document.documentElement.style;
     root.setProperty("--chat-maxw", ui.chatMaxW === 0 ? "none" : `${ui.chatMaxW ?? 860}px`);
+    root.setProperty("--chat-fit", `${ui.chatMaxW || (ui.chatMaxW === 0 ? 99999 : 860)}px`);
+    root.setProperty("--part-w", `${partDragW ?? ui.partPanelW ?? 236}px`);
     root.setProperty("--avatar-size", `${ui.iconSize == null ? 40 : Math.max(32, ui.iconSize)}px`);
     root.setProperty("--font-size", `${ui.fontSize ?? 14}px`);
-  }, [ui.chatMaxW, ui.iconSize, ui.fontSize]);
+  }, [ui.chatMaxW, ui.iconSize, ui.fontSize, ui.partPanelW, partDragW]);
 
   const loadAdapters = async () => {
     const list = await invoke<AdapterInfo[]>("list_adapters");
@@ -1016,12 +1063,10 @@ function App() {
   // event stream: route by sessionId -> (chat, agent)
   useEffect(() => {
     const pendingDeltas = new Map<string, { chatId: string; agentId: string; sessionId: string; text: string }>();
-    let deltaRafId: number | null = null;
+    let cancelDeltaFlush: (() => void) | null = null;
     const flushPendingDeltas = () => {
-      if (deltaRafId !== null) {
-        window.cancelAnimationFrame(deltaRafId);
-        deltaRafId = null;
-      }
+      cancelDeltaFlush?.();
+      cancelDeltaFlush = null;
       if (pendingDeltas.size === 0) return;
       const batch = [...pendingDeltas.values()];
       pendingDeltas.clear();
@@ -1086,9 +1131,7 @@ function App() {
           const existing = pendingDeltas.get(dKey);
           if (existing) existing.text += delta;
           else pendingDeltas.set(dKey, { chatId, agentId, sessionId, text: delta });
-          if (deltaRafId === null) {
-            deltaRafId = window.requestAnimationFrame(flushPendingDeltas);
-          }
+          cancelDeltaFlush ??= onNextFrame(flushPendingDeltas);
           break;
         }
         case "message.completed": {
@@ -1101,12 +1144,11 @@ function App() {
           // the marker; a reply that is ONLY the marker stays a
           // no-reply (handled below).
           if (fullText.trim() !== "[[no-reply]]") {
-            fullText = fullText.replace(/\s*\[\[no-reply\]\]\s*/g, " ").trim();
+            fullText = fullText.replace(/\s*\[\[no-reply\]\]\s*$/, "");
           }
           // Board rule: an agent with nothing to add answers
           // [[no-reply]]; that turn never reaches the thread.
           const noReply = !owner.chat.dmAgent && fullText.trim() === "[[no-reply]]";
-          let silentMemoryOnly = false;
           // Items 107/108: consume this turn's trigger post (set
           // when a notification started the turn). A real post
           // quotes it via replyTo; a no-reply leaves a 👀 on it.
@@ -1140,7 +1182,7 @@ function App() {
                   ),
                 };
                 if (!fullText) {
-                  fullText = `Role を設定しました：${roleChangeSummary}`;
+                  fullText = tf("Role を設定しました：{roleChangeSummary}", { roleChangeSummary });
                 }
               }
             }
@@ -1157,23 +1199,14 @@ function App() {
             workflowRes = wf;
             pendingReviewsMapRef.current.set(chatId, wf.nextReviews);
             fullText = wf.cleanedText;
-            const senderRole = normalizeParticipantRoles(chatForFanout.participantRoles, parts)[agentId];
-            silentMemoryOnly =
-              senderRole === "Observer" &&
-              wf.hasMemoryOps &&
-              !fullText &&
-              !wf.isDecision &&
-              wf.recallQueries.length === 0;
-            if (!fullText && !silentMemoryOnly) {
-              if (wf.isDecision) fullText = "オーナーの判断をお願いします。";
-              else if (wf.taskDone) fullText = "タスクを完了しました。";
-              else if (wf.reviewFix) fullText = "修正を依頼しました。";
-              else if (wf.reviewOk) fullText = "レビュー OK です。";
-              else if (wf.mergeRequest) fullText = "完了した変更のベースブランチ統合を申請します。";
-              else if (wf.recallQueries.length > 0) fullText = `記憶検索を依頼しました：${wf.recallQueries.join(" / ")}`;
-              else if (wf.pinnedDecisions.length > 0) fullText = `確定事項を記録しました：${wf.pinnedDecisions.join(" / ")}`;
-              else if (wf.hasMemoryOps) fullText = "スレッドメモリを更新しました。";
-              else if (wf.resetTargets.length > 0) fullText = "対象エージェントのセッションをリセットしました。";
+            if (!fullText) {
+              if (wf.isDecision) fullText = t("オーナーの判断をお願いします。");
+              else if (wf.taskDone) fullText = t("タスクを完了しました。");
+              else if (wf.reviewFix) fullText = t("修正を依頼しました。");
+              else if (wf.reviewOk) fullText = t("レビュー OK です。");
+              else if (wf.mergeRequest) fullText = t("完了した変更のベースブランチ統合を申請します。");
+              else if (wf.pinnedDecisions.length > 0) fullText = tf("確定事項を記録しました：{v}", { v: wf.pinnedDecisions.join(" / ") });
+              else if (wf.resetTargets.length > 0) fullText = t("対象エージェントのセッションをリセットしました。");
             }
             const mentioned = parseMentions(fullText, agentListRef.current);
             fanoutPlan = resolveAgentFanoutPlan({
@@ -1185,19 +1218,8 @@ function App() {
               nameOf,
               userMarker: USER_MARKER,
             });
-            if (wf.hasMemoryOps) {
-              const memParts: string[] = [];
-              if (wf.pinnedDecisions.length > 0) memParts.push(`追加 ${wf.pinnedDecisions.length}`);
-              if (wf.memoryUpdates.length > 0) memParts.push(`更新 ${wf.memoryUpdates.length}`);
-              if (wf.unpinnedIndices.length > 0) memParts.push(`忘却 ${wf.unpinnedIndices.length}`);
-              if (wf.threadSummary) memParts.push("要約更新");
-              if (senderRole === "Observer") {
-                fanoutPlan.systemNotes.push(`📚 司書（${nameOf(agentId)}）がスレッドメモリを更新しました（${memParts.join(" / ")}）`);
-              } else if (wf.pinnedDecisions.length > 0 && memParts.length === 1) {
-                fanoutPlan.systemNotes.push(`確定事項を記録しました：${wf.pinnedDecisions.join(" / ")}`);
-              } else {
-                fanoutPlan.systemNotes.push(`スレッドメモリを更新しました（${memParts.join(" / ")}）`);
-              }
+            if (wf.pinnedDecisions.length > 0) {
+              fanoutPlan.systemNotes.push(tf("確定事項を記録しました：{v}", { v: wf.pinnedDecisions.join(" / ") }));
             }
           }
           commitDeliveredCursorForTurn(chatId, agentId, sessionId);
@@ -1212,23 +1234,19 @@ function App() {
               const needChatUpdate =
                 !!nextRolesToSave ||
                 !!workflowRes?.isDecision ||
-                !!workflowRes?.hasMemoryOps ||
+                (workflowRes?.pinnedDecisions.length ?? 0) > 0 ||
                 !!workflowRes?.taskDone ||
                 !!workflowRes?.reviewFix ||
                 !!workflowRes?.reviewOk;
               const nextChats = needChatUpdate
                 ? prev.chats.map((c) => {
                     if (c.id !== chatId) return c;
-                    const nextLog = workflowRes?.hasMemoryOps
-                      ? applyDecisionLogMutations(c.decisionLog, {
-                          updates: workflowRes.memoryUpdates,
-                          unpins: workflowRes.unpinnedIndices,
-                          pins: workflowRes.pinnedDecisions,
-                        })
-                      : c.decisionLog;
-                    const nextSummary = workflowRes?.threadSummary
-                      ? normalizeThreadSummary(workflowRes.threadSummary)
-                      : undefined;
+                    let nextLog = c.decisionLog;
+                    if (workflowRes?.pinnedDecisions.length) {
+                      for (const item of workflowRes.pinnedDecisions) {
+                        nextLog = appendDecisionLog(nextLog, item);
+                      }
+                    }
                     const nextReviews = workflowRes && (workflowRes.taskDone || workflowRes.reviewFix || workflowRes.reviewOk)
                       ? workflowRes.nextReviews
                       : undefined;
@@ -1236,7 +1254,6 @@ function App() {
                       ...c,
                       ...(nextRolesToSave ? { participantRoles: nextRolesToSave } : {}),
                       ...(nextLog !== c.decisionLog ? { decisionLog: nextLog } : {}),
-                      ...(nextSummary ? { threadSummary: nextSummary } : {}),
                       ...(nextReviews !== undefined ? { pendingReviews: nextReviews.length > 0 ? nextReviews : undefined } : {}),
                       ...(workflowRes?.isDecision
                         ? { awaitingDecision: { byAgentId: agentId, summary: fullText.slice(0, 120), at: Date.now() } }
@@ -1253,7 +1270,7 @@ function App() {
               // arrived first, and only then by the streaming flag.
               let index = streamedId ? msgs.findIndex((m) => m.id === streamedId) : -1;
               if (index < 0) index = msgs.findLastIndex((m) => m.chatId === chatId && m.kind === "agent" && m.streaming && m.sessionId === sessionId);
-              if (noReply || silentMemoryOnly) {
+              if (noReply) {
                 if (index >= 0) msgs.splice(index, 1);
                 let out = msgs;
                 if (trig) {
@@ -1262,18 +1279,6 @@ function App() {
                     const who = m.reactions?.["👀"] ?? [];
                     return who.includes(agentId) ? m : { ...m, reactions: { ...(m.reactions ?? {}), "👀": [...who, agentId] } };
                   });
-                }
-                if (silentMemoryOnly && fanoutPlan?.systemNotes.length) {
-                  out = [
-                    ...out,
-                    ...fanoutPlan.systemNotes.map((noteText) => ({
-                      id: uid("m"),
-                      chatId,
-                      kind: "system" as const,
-                      text: noteText,
-                      ts: Date.now(),
-                    })),
-                  ];
                 }
                 return { ...prev, chats: nextChats, messages: out };
               }
@@ -1293,7 +1298,7 @@ function App() {
                   id: uid("m"),
                   chatId,
                   kind: "system",
-                  text: `Conductor（${nameOf(agentId)}）が Role を設定しました：${roleChangeSummary}`,
+                  text: tf("Conductor（{name}）が Role を設定しました：{roleChangeSummary}", { name: nameOf(agentId), roleChangeSummary }),
                   ts: Date.now(),
                 });
               }
@@ -1311,7 +1316,7 @@ function App() {
               return { ...prev, chats: nextChats, messages: msgs };
             });
           };
-          if (!noReply && !silentMemoryOnly && Array.isArray(rawAtts) && rawAtts.length) {
+          if (!noReply && Array.isArray(rawAtts) && rawAtts.length) {
             void (async () => {
               const stored: MsgAttachment[] = [];
               for (const r of rawAtts.slice(0, 6)) {
@@ -1331,7 +1336,7 @@ function App() {
           // check the thread and reply only if they have something).
           // The completed message itself goes along explicitly: in
           // state it may still be flagged streaming at this point.
-          if (!noReply && !silentMemoryOnly && fullText && !owner.chat.dmAgent) {
+          if (!noReply && fullText && !owner.chat.dmAgent) {
             const extra: Msg = {
               id: streamed?.id ?? uid("m"),
               chatId,
@@ -1384,7 +1389,7 @@ function App() {
               void handleConductorMergeRef.current(chatId, agentId, workflowRes.mergeRequest.executorId);
             }
             if (workflowRes?.resetTargets.length) {
-              resetAgentSessionsRef.current(chatId, workflowRes.resetTargets, `Conductor（${nameOf(agentId)}）の指示`);
+              resetAgentSessionsRef.current(chatId, workflowRes.resetTargets, tf("Conductor（{name}）の指示", { name: nameOf(agentId) }));
             }
           } else {
             nlog("completed.nofanout", { chat: chatId, agent: agentId, session: sessionId, reason: noReply ? "no-reply" : !fullText ? "empty" : "dm" });
@@ -1424,7 +1429,7 @@ function App() {
         case "approval.requested": {
           const a = e as unknown as ApprovalState;
           if (tryAutoApprove(chatId, agentId, sessionId, a)) break;
-          push({ kind: "approval", text: a.summary ?? "承認リクエスト", agentId, sessionId, approval: { approvalId: a.approvalId, kind: a.kind, summary: a.summary, detail: a.detail, choices: a.choices ?? ["allow", "deny"] } });
+          push({ kind: "approval", text: a.summary ?? t("承認リクエスト"), agentId, sessionId, approval: { approvalId: a.approvalId, kind: a.kind, summary: a.summary, detail: a.detail, choices: a.choices ?? ["allow", "deny"] } });
           break;
         }
         case "approval.resolved": {
@@ -1486,8 +1491,8 @@ function App() {
           pendingTurnCursorRef.current.delete(key);
           nlog("turn.end", { kind: e.type, chat: chatId, agent: agentId, session: sessionId });
           finalizeStrayStreaming(chatId, sessionId);
-          const f = e as { errorKind?: string; message?: string };
-          push({ kind: "system", text: `失敗: ${f.errorKind ?? ""} ${f.message ?? ""}` });
+          const f = e as { errorKind?: string; detail?: string };
+          push({ kind: "system", text: failureNote(nameOf(agentId), f) });
           if (f.errorKind === "rate_limited") {
             const q = stateRef.current.rateLimits?.[key];
             const nowS = Date.now() / 1000;
@@ -1513,7 +1518,7 @@ function App() {
       }
     });
     return () => {
-      if (deltaRafId !== null) window.cancelAnimationFrame(deltaRafId);
+      cancelDeltaFlush?.();
       void un.then((f) => f()).catch(() => undefined);
     };
   }, []);
@@ -1906,7 +1911,10 @@ function App() {
       for (const sig of [...changeCardMarks.current]) {
         if (sig.startsWith(`${sid}:`)) changeCardMarks.current.delete(sig);
       }
-      void invoke("session_dispose", { sessionId: sid }).catch(() => undefined);
+      // The change card goes away with the thread, so say where unmerged work can still be found.
+      void invoke<{ worktreeKept?: boolean } | null>("session_dispose", { sessionId: sid })
+        .then((res) => { if (res?.worktreeKept) showToast(t("マージしていない変更があるため、作業ツリーを残しました（設定 > データ で確認できます）"), "info", 8000); })
+        .catch(() => undefined);
     }
     deleteChatFromPendingMaps(pendingDirect.current, pendingNotify.current, chatId);
     if (pendingQueuesRestoredRef.current) {
@@ -1970,7 +1978,7 @@ function App() {
       ? normalizeParticipantRoles(participantRoles, participants)
       : undefined;
     const chat: ChatThread = {
-      id: uid("c"), title: title ?? (dmAgent ? `${agentName(dmAgent)} とのチャット` : "新しいスレッド"),
+      id: uid("c"), title: title ?? (dmAgent ? tf("{name} とのチャット", { name: agentName(dmAgent) }) : t("新しいスレッド")),
       projectId, dmAgent, cwd: project ? project.folder : (cwdOverride || stateRef.current.defaultProjectFolder || defaultRoot || DEFAULT_ROOT),
       responder: dmAgent ?? "claude-code", sessions: {},
       role: "edit", model: "", effort: "", createdAt: Date.now(),
@@ -2004,7 +2012,9 @@ function App() {
     runGitSync,
     submitGhPr,
     requestPrReview,
+    requestCiFix,
     createThreadFromIssue,
+    createThreadFromTracker,
   } = useGitHubPane({
     ui,
     activeWorkspaceProject,
@@ -2023,7 +2033,7 @@ function App() {
   const ensureDmChat = (agentId: string) => {
     if (stateRef.current.chats.some((c) => c.dmAgent === agentId)) return;
     const chat: ChatThread = {
-      id: uid("c"), title: `${agentName(agentId)} とのチャット`,
+      id: uid("c"), title: tf("{name} とのチャット", { name: agentName(agentId) }),
       projectId: null, dmAgent: agentId, cwd: stateRef.current.defaultProjectFolder || defaultRoot || DEFAULT_ROOT,
       responder: agentId, sessions: {},
       role: "edit", model: "", effort: "", createdAt: Date.now(),
@@ -2039,7 +2049,7 @@ function App() {
     const project = state.projects.find((p) => p.id === projectId && !p.archived);
     const sourceCwd = cwd && state.chats.some((chat) => chat.projectId === projectId && chat.cwd === cwd) ? cwd : undefined;
     const chat: ChatThread = {
-      id: uid("c"), title: title || "新しいスレッド",
+      id: uid("c"), title: title || t("新しいスレッド"),
       projectId: project?.id ?? null, dmAgent: null, cwd: sourceCwd || project?.folder || state.defaultProjectFolder || defaultRoot || DEFAULT_ROOT,
       responder: "claude-code", sessions: {},
       role: "edit", model: "", effort: "", createdAt: Date.now(),
@@ -2103,9 +2113,8 @@ function App() {
     const projText = proj ? `このスレッドはプロジェクト「${proj.name}」（フォルダ: ${proj.folder}）のものです。他のプロジェクトの話題と混同しないでください。` : "このスレッドはどのプロジェクトにも属していません。";
     const fileText = transcriptPath ? `このスレッドの全文（過去の発言すべて）はファイルにあります。経緯が必要なら読んでください： ${transcriptPath}。` : "";
     const roleGuidance = buildMultiAgentRoleGuidance(parts, chat.participantRoles, nameOf, USER_MARKER, !!stateRef.current.autoMergeOnConductorComplete);
-    const summaryBlock = formatThreadSummaryBlock(chat.threadSummary);
     const decisionBlock = formatDecisionLogBlock(chat.decisionLog);
-    return `[スレッド共有情報] ここは AURQIS の共有スレッド「${chat.title}」です。参加エージェント: ${names}。発言者ラベルの ${USER_MARKER} はオーナー（このアプリの利用者、表示名「${userDisplayName(stateRef.current)}」）です。${projText}${fileText}このスレッドはメッセージボードと同じ仕組みです：新しい発言があると参加者全員に通知が届きます。通知を受けたら直近の発言を確認し、返事が必要だと思えば返信してください。返事が不要なら [[no-reply]] とだけ返してください（スレッドには表示されません）。他のエージェントに質問・依頼したいときは、返信文の中に @相手のID を含めて書いてください。オーナー（${USER_MARKER}）だけに返信し他のエージェントへ通知したくないときだけ @${USER_MARKER} を明示してください。${roleGuidance}${summaryBlock}${decisionBlock}\n\n`;
+    return `[スレッド共有情報] ここは AURQIS の共有スレッド「${chat.title}」です。参加エージェント: ${names}。発言者ラベルの ${USER_MARKER} はオーナー（このアプリの利用者、表示名「${userDisplayName(stateRef.current)}」）です。${projText}${fileText}このスレッドはメッセージボードと同じ仕組みです：新しい発言があると参加者全員に通知が届きます。通知を受けたら直近の発言を確認し、返事が必要だと思えば返信してください。返事が不要なら [[no-reply]] とだけ返してください（スレッドには表示されません）。他のエージェントに質問・依頼したいときは、返信文の中に @相手のID を含めて書いてください。オーナー（${USER_MARKER}）だけに返信し他のエージェントへ通知したくないときだけ @${USER_MARKER} を明示してください。${roleGuidance}${decisionBlock}\n\n`;
   };
 
   // A standalone-only agent (Antigravity) is an interactive,
@@ -2209,12 +2218,12 @@ function App() {
           ...(msgAttachments.length ? { attachments: msgAttachments } : {}),
           ...(msgFiles.length ? { files: msgFiles } : {}),
         },
-        { id: uid("m"), chatId: chat.id, kind: "system", text: `${agentName(dmOff)} は設定で OFF になっているため送信しませんでした`, ts: Date.now() }] }));
+        { id: uid("m"), chatId: chat.id, kind: "system", text: tf("{name} は設定で OFF になっているため送信しませんでした", { name: agentName(dmOff) }), ts: Date.now() }] }));
       return;
     }
     const reply = replyDraft && replyDraft.chatId === chat.id ? replyDraft : null;
     const targets = targetsFor(chat, text, reply?.agentId);
-    const replyName = reply ? (reply.agentId ? agentName(reply.agentId) : "自分") : "";
+    const replyName = reply ? (reply.agentId ? agentName(reply.agentId) : t("自分")) : "";
     const sendText = reply ? `（${replyName} の発言への返信です：「${reply.text.slice(0, 120)}」）\n${submission.agentText}` : submission.agentText;
     const titleSeed = text || msgFiles[0]?.name || msgAttachments[0]?.name || "新しいスレッド";
     setInput("");
@@ -2233,7 +2242,7 @@ function App() {
     };
     const resolvedDecision = !!chat.awaitingDecision && !!text.trim();
     const sysDecisionMsg: Msg | null = resolvedDecision
-      ? { id: uid("m"), chatId: chat.id, kind: "system", text: "オーナーの回答を確定事項（Decision Log）に記録しました。", ts: Date.now() }
+      ? { id: uid("m"), chatId: chat.id, kind: "system", text: t("オーナーの回答を確定事項（Decision Log）に記録しました。"), ts: Date.now() }
       : null;
     setUi((prev) => ({
       ...prev,
@@ -2241,7 +2250,7 @@ function App() {
         if (c.id !== chat.id) return c;
         return {
           ...c,
-          ...(c.title === "新しいスレッド" ? { title: titleSeed.slice(0, 40) } : {}),
+          ...(isUntitledThread(c.title) ? { title: titleSeed.slice(0, 40) } : {}),
           ...(resolvedDecision
             ? {
                 decisionLog: appendDecisionLog(c.decisionLog, text),
@@ -2309,17 +2318,17 @@ function App() {
         void invoke("session_dispose", { sessionId: sid }).catch(() => undefined);
       }
     }
-    const prefix = reasonLabel ? `${reasonLabel}により、` : "";
+    const prefix = reasonLabel ? tf("{name}により、", { name: reasonLabel }) : "";
     const parts: string[] = [];
     if (toDispose.length > 0) {
       const names = toDispose.map((x) => nameOf(x.agentId)).join("・");
-      parts.push(`${names} のセッションをリセットしました（次回送信時に確定事項を引き継いで新規開始します）`);
+      parts.push(tf("{names} のセッションをリセットしました（次回送信時に確定事項を引き継いで新規開始します）", { names }));
     }
     if (busySkipped.length > 0) {
-      parts.push(`${busySkipped.map((id) => nameOf(id)).join("・")} は応答中のためスキップしました`);
+      parts.push(tf("{name} は応答中のためスキップしました", { name: busySkipped.map((id) => nameOf(id)).join("・") }));
     }
     if (toDispose.length === 0 && busySkipped.length === 0 && noSession.length > 0 && !reasonLabel) {
-      parts.push("リセット対象のアクティブなセッションはありませんでした");
+      parts.push(t("リセット対象のアクティブなセッションはありませんでした"));
     }
     if (parts.length > 0) {
       setUi((prev) => (prev.chats.some((c) => c.id === chatId)
@@ -2345,13 +2354,6 @@ function App() {
     setUi((prev) => ({
       ...prev,
       chats: prev.chats.map((c) => (c.id === chatId ? { ...c, decisionLog: removeDecisionLogEntry(c.decisionLog, index) } : c)),
-    }));
-  };
-  const updateThreadSummary = (chatId: string, rawText: string) => {
-    const normalized = normalizeThreadSummary(rawText);
-    setUi((prev) => ({
-      ...prev,
-      chats: prev.chats.map((c) => (c.id === chatId ? { ...c, threadSummary: normalized || undefined } : c)),
     }));
   };
   const dismissAwaitingDecision = (chatId: string) => {
@@ -2456,6 +2458,22 @@ function App() {
   });
   handleTaskEventRef.current = handleTaskEvent;
   offerChangeCardRef.current = offerChangeCard;
+  const { restoreBefore, pickCheckpoint, forkThread } = useThreadHistory({
+    stateRef,
+    commitUi,
+    openLocalChat: withTab,
+    showWorkspace: showWorkspaceContent,
+    offerChangeCard,
+    insertIntoComposer,
+  });
+  const { runAutomationNow } = useAutomations({
+    stateRef,
+    commitUi,
+    agentListRef,
+    busyRef,
+    fallbackFolder: () => defaultRoot || DEFAULT_ROOT,
+    fanoutNotify,
+  });
   handleConductorMergeRef.current = async (chatId: string, conductorId: string, executorId?: string) => {
     const liveChat = stateRef.current.chats.find((c) => c.id === chatId);
     if (!liveChat) return;
@@ -2489,7 +2507,7 @@ function App() {
     };
 
     if (!targetSessionId) {
-      postSys(`Conductor（${conductorLabel}）がベースブランチ統合を要求しましたが、対象となる未マージの作業ツリーが見つかりませんでした。`);
+      postSys(tf("Conductor（{conductor}）がベースブランチ統合を要求しましたが、対象となる未マージの作業ツリーが見つかりませんでした。", { conductor: conductorLabel }));
       return;
     }
 
@@ -2511,16 +2529,16 @@ function App() {
           if (!pendingCard) {
             await offerChangeCard(chatId, targetAgentId, targetSessionId);
           }
-          const cur = res.currentBranch || "（不明）";
+          const cur = res.currentBranch || t("（不明）");
           const exp = res.expectedBranch || "main";
-          postSys(`Conductor（${conductorLabel}）による自動マージを中止しました：現在のブランチが「${cur}」（${exp} 以外）のため安全のため停止しています。ブランチを確認のうえ、変更カードから手動でマージしてください。`);
+          postSys(tf("Conductor（{conductor}）による自動マージを中止しました：現在のブランチが「{cur}」（{exp} 以外）のため安全のため停止しています。ブランチを確認のうえ、変更カードから手動でマージしてください。", { conductor: conductorLabel, cur, exp }));
           return;
         }
         if (res?.blockedByChecks && !res.merged) {
           const checkLabel = `${res.pm ?? ""} ${res.failedCheck ?? "test"}`.trim();
           const failTest = {
             state: "fail" as const,
-            label: `✘ 検証失敗（${checkLabel}）`,
+            label: tf("✘ 検証失敗（{check}）", { check: checkLabel }),
             tail: res.tail,
           };
           if (pendingCard) {
@@ -2531,7 +2549,7 @@ function App() {
           } else {
             await offerChangeCard(chatId, targetAgentId, targetSessionId);
           }
-          postSys(`Conductor（${conductorLabel}）による自動マージは検証（${checkLabel}）失敗のため中止しました。変更カードから詳細を確認してください。`);
+          postSys(tf("Conductor（{conductor}）による自動マージは検証（{check}）失敗のため中止しました。変更カードから詳細を確認してください。", { conductor: conductorLabel, check: checkLabel }));
           return;
         }
         if (res?.merged) {
@@ -2550,13 +2568,13 @@ function App() {
           rotateIdleReviewerSessions(chatId, resolvedExecutorId);
           void refreshGit(liveChat.cwd);
           const targetBranchLabel = res.targetBranch ? `（${res.targetBranch}）` : "";
-          postSys(`Conductor（${conductorLabel}）の完了指示により、${executorLabel} の作業ツリーをベースブランチ${targetBranchLabel}へ自動マージして片付けました。`);
+          postSys(tf("Conductor（{conductor}）の完了指示により、{executor} の作業ツリーをベースブランチ{name}へ自動マージして片付けました。", { conductor: conductorLabel, executor: executorLabel, name: targetBranchLabel }));
         }
       } catch (err) {
         if (!pendingCard) {
           await offerChangeCard(chatId, targetAgentId, targetSessionId);
         }
-        postSys(`Conductor（${conductorLabel}）による自動マージに失敗しました：${String(err)}`);
+        postSys(tf("Conductor（{conductor}）による自動マージに失敗しました：{error}", { conductor: conductorLabel, error: String(err) }));
       }
       return;
     }
@@ -2564,7 +2582,7 @@ function App() {
     if (!pendingCard) {
       await offerChangeCard(chatId, targetAgentId, targetSessionId);
     }
-    postSys(`Conductor（${conductorLabel}）が ${executorLabel} の作業ツリーをベースブランチへ統合する許可を求めています。変更カードの「マージ」から反映と作業ツリーの片付けを実行できます（設定で自動マージを有効にすることもできます）。`);
+    postSys(tf("Conductor（{conductor}）が {executor} の作業ツリーをベースブランチへ統合する許可を求めています。変更カードの「マージ」から反映と作業ツリーの片付けを実行できます（設定で自動マージを有効にすることもできます）。", { conductor: conductorLabel, executor: executorLabel }));
   };
   const resolveAttachmentDataUrl = async (id: string): Promise<string | undefined> => {
     let url = attachmentUrlCache.get(id);
@@ -2627,18 +2645,18 @@ function App() {
   // dashboard's rules.
   const chatStatusFor = (st: UiState, c: ChatThread): { k: string; d?: string } => {
     const pend = pendingCount(st, c.id);
-    if (pend > 0) return { k: "pending", d: `${pend}件の対応待ち` };
+    if (pend > 0) return { k: "pending", d: tf("{pend}件の対応待ち", { pend }) };
     const busyAgents = Object.entries(busyRef.current)
       .filter(([k, v]) => v && k.startsWith(`${c.id}:`))
       .map(([k]) => st.agentNames?.[k.slice(c.id.length + 1)] ?? k.slice(c.id.length + 1));
-    if (busyAgents.length) return { k: "busy", d: `${busyAgents.join("、")} が応答中` };
+    if (busyAgents.length) return { k: "busy", d: tf("{v} が応答中", { v: busyAgents.join(t("、")) }) };
     let lastPost = 0;
     let lastFail = 0;
     let lastFailText = "";
     for (const m of st.messages) {
       if (m.chatId !== c.id) continue;
       if (m.kind === "agent" || m.kind === "user") { if (m.ts > lastPost) lastPost = m.ts; }
-      if (m.kind === "system" && m.text.startsWith("失敗:")) { if (m.ts > lastFail) { lastFail = m.ts; lastFailText = m.text; } }
+      if (isFailureNote(m)) { if (m.ts > lastFail) { lastFail = m.ts; lastFailText = m.text; } }
     }
     if (lastFail > lastPost) return { k: "error", d: lastFailText.slice(0, 60) };
     if (lastPost > 0) return { k: "done" };
@@ -2702,7 +2720,7 @@ function App() {
             const msg = String(err);
             stopTimedOut = /timeout/i.test(msg);
             if (!/unknown session|not_found/i.test(msg)) {
-              errors.push(`${agentName(agentId)} のセッション終了に失敗しました: ${msg}`);
+              errors.push(tf("{name} のセッション終了に失敗しました: {error}", { name: agentName(agentId), error: msg }));
             }
           }
           if (!stopTimedOut) {
@@ -2893,8 +2911,8 @@ function App() {
   };
   const dotTitle = (id: string): string => {
     const primary = rateLimitsForAgent(ui, id)?.windows[0];
-    if (primary) return `${winLabel(primary.key)}: 残り${Math.round(primary.remaining * 100)}%`;
-    return agentStatus(id) === "unknown" ? "未確認" : "利用可能";
+    if (primary) return tf("{v}: 残り{v2}%", { v: winLabel(primary.key), v2: Math.round(primary.remaining * 100) });
+    return agentStatus(id) === "unknown" ? t("未確認") : t("利用可能");
   };
   // The model + effort a participant would run with in this chat:
   // per-thread override (/model, /effort), then the agent-wide pref,
@@ -2922,9 +2940,9 @@ function App() {
       if (hours > 0) return remMins > 0 ? `in ${hours}h ${remMins}m` : `in ${hours}h`;
       return `in ${remMins}m`;
     }
-    if (days > 0) return hours > 0 ? `あと ${days}日${hours}時間` : `あと ${days}日`;
-    if (hours > 0) return remMins > 0 ? `あと ${hours}時間${remMins}分` : `あと ${hours}時間`;
-    return `あと ${remMins}分`;
+    if (days > 0) return hours > 0 ? tf("あと {days}日{hours}時間", { days, hours }) : tf("あと {days}日", { days });
+    if (hours > 0) return remMins > 0 ? tf("あと {hours}時間{remMins}分", { hours, remMins }) : tf("あと {hours}時間", { hours });
+    return tf("あと {remMins}分", { remMins });
   };
 
   const startDrag = (kind: "left" | "right" | "term") => (ev: React.MouseEvent) => {
@@ -2982,10 +3000,10 @@ function App() {
   // global approval policy. Candidates come from the agent's describe,
   // so adapters that declare no models simply have nothing to pick.
   const SLASH_COMMANDS = [
-    { name: "model", desc: "このスレッドでのモデルを変更" },
-    { name: "effort", desc: "このスレッドでの推論レベルを変更" },
-    { name: "approval", desc: "エージェントの承認ポリシーを変更" },
-    { name: "reset", desc: "エージェントのセッション（コンテキスト）をリセット" },
+    { name: "model", desc: t("このスレッドでのモデルを変更") },
+    { name: "effort", desc: t("このスレッドでの推論レベルを変更") },
+    { name: "approval", desc: t("エージェントの承認ポリシーを変更") },
+    { name: "reset", desc: t("エージェントのセッション（コンテキスト）をリセット") },
   ] as const;
   const cmdListOptions = cmdList === null ? [] : SLASH_COMMANDS.filter((c) => c.name.startsWith(cmdList));
   const cmdListSel = cmdListOptions.length ? Math.min(cmdIdx, cmdListOptions.length - 1) : 0;
@@ -3015,14 +3033,14 @@ function App() {
       const opts: CmdOption[] = [];
       if (!activeChat.dmAgent && members.length > 1) {
         const activeCount = members.filter((id) => !!activeChat.sessions[id]).length;
-        opts.push({ value: "__all__", label: "参加エージェント全員", sub: `アクティブ ${activeCount} 件` });
+        opts.push({ value: "__all__", label: t("参加エージェント全員"), sub: tf("アクティブ {activeCount} 件", { activeCount }) });
       }
       for (const id of members) {
         const hasSid = !!activeChat.sessions[id];
         opts.push({
           value: id,
           label: agentName(id),
-          sub: busy[busyKey(activeChat.id, id)] ? "応答中" : hasSid ? "セッションあり" : "未開始",
+          sub: busy[busyKey(activeChat.id, id)] ? t("応答中") : hasSid ? t("セッションあり") : t("未開始"),
         });
       }
       return opts;
@@ -3036,9 +3054,9 @@ function App() {
     if (cmdUi.cmd === "approval") {
       const cur = ui.agentPrefs?.[agentId]?.approval ?? "ask";
       return [
-        { value: "ask", label: "毎回確認", sub: "承認カードを毎回出す", current: cur === "ask" },
-        { value: "auto-files", label: "ファイル変更は自動", sub: "コマンド実行などは確認する", current: cur === "auto-files" },
-        { value: "auto-all", label: "すべて自動", sub: "承認カードを出さない", current: cur === "auto-all" },
+        { value: "ask", label: t("毎回確認"), sub: t("承認カードを毎回出す"), current: cur === "ask" },
+        { value: "auto-files", label: t("ファイル変更は自動"), sub: t("コマンド実行などは確認する"), current: cur === "auto-files" },
+        { value: "auto-all", label: t("すべて自動"), sub: t("承認カードを出さない"), current: cur === "auto-all" },
       ];
     }
     const models = describes[adapterIdOf(ui, agentId)]?.models ?? [];
@@ -3050,7 +3068,7 @@ function App() {
     const effModel = models.find((m) => m.id === (ui.sessionPrefs?.[key]?.model || ui.agentPrefs?.[agentId]?.model))
       ?? models.find((m) => m.isDefault) ?? models[0];
     const curEff = ui.sessionPrefs?.[key]?.effort || ui.agentPrefs?.[agentId]?.effort || effModel?.defaultEffort || undefined;
-    return (effModel?.efforts ?? []).map((e) => ({ value: e, label: e, sub: effModel ? `モデル ${effModel.id}` : undefined, current: e === curEff }));
+    return (effModel?.efforts ?? []).map((e) => ({ value: e, label: e, sub: effModel ? tf("モデル {v}", { v: effModel.id }) : undefined, current: e === curEff }));
   })();
   const cmdSel = cmdOptions.length ? Math.min(cmdIdx, cmdOptions.length - 1) : 0;
 
@@ -3071,8 +3089,8 @@ function App() {
       }
       return { ...prev, sessionPrefs: { ...(prev.sessionPrefs ?? {}), [key]: nextPref } };
     });
-    const what = patch.model ? `モデルを ${label}` : `推論レベルを ${label}`;
-    pushSys(chat.id, `${agentName(agentId)} の${what}に変更しました（次のターンから適用されます）`);
+    const what = patch.model ? tf("モデルを {label}", { label }) : tf("推論レベルを {label}", { label });
+    pushSys(chat.id, tf("{name} の{what}に変更しました（次のターンから適用されます）", { name: agentName(agentId), what }));
   };
 
   const applyCmdOption = (opt: CmdOption) => {
@@ -3090,7 +3108,7 @@ function App() {
     const agentId = cmdUi.agentId;
     if (cmdUi.cmd === "approval") {
       setUi((prev) => ({ ...prev, agentPrefs: { ...(prev.agentPrefs ?? {}), [agentId]: { ...(prev.agentPrefs?.[agentId] ?? {}), approval: opt.value } } }));
-      pushSys(activeChat.id, `${agentName(agentId)} の承認ポリシーを「${opt.label}」に変更しました（エージェント全体の設定です）`);
+      pushSys(activeChat.id, tf("{name} の承認ポリシーを「{v}」に変更しました（エージェント全体の設定です）", { name: agentName(agentId), v: opt.label }));
     } else {
       applySessionPref(activeChat, agentId, cmdUi.cmd === "model" ? { model: opt.value } : { effort: opt.value }, opt.label);
     }
@@ -3133,9 +3151,17 @@ function App() {
     if (!hold) requestAnimationFrame(() => composerRef.current?.focus());
   };
 
+  const closeFailedDialog = (error: Error) => {
+    setModal(null);
+    setQuickOpen(false);
+    showToast(`${t("表示中に問題が発生しました")}: ${error.message}`, "error", 8000);
+  };
   const canQuickCreate = !isRemoteActive || (activeRemoteRuntime?.status === "online" && !activeRemoteWsProject?.archived);
   const selectQuickOpen = (target: QuickOpenTarget) => {
-    if (target.kind === "chat") {
+    if (target.kind === "message") {
+      activateChat(target.chatId);
+      messageReveal.request(target.messageId);
+    } else if (target.kind === "chat") {
       if (target.peerId) activateRemoteChat(target.peerId, target.chatId);
       else activateChat(target.chatId);
     } else if (target.kind === "project") {
@@ -3218,10 +3244,57 @@ function App() {
     });
     return true;
   });
+  const runAppShortcut = React.useEffectEvent((action: AppShortcut) => {
+    // Settings can be toggled by its own shortcut; every other dialog keeps the keyboard.
+    const inSettings = modal?.kind === "settings" && (action.kind === "settings" || action.kind === "help");
+    if (!inSettings && (modal || quickOpen || composerZoom || document.querySelector('dialog[open], [role="alertdialog"], [aria-modal="true"], [role="menu"]'))) return false;
+    switch (action.kind) {
+      case "newThread": selectQuickOpen({ kind: "action", action: "newThread" }); return true;
+      case "settings": setModal((m) => (m?.kind === "settings" ? null : { kind: "settings" })); return true;
+      case "help": setModal({ kind: "settings", section: "shortcuts" }); return true;
+      case "toggleLeft": setUi((prev) => ({ ...prev, leftOpen: !prev.leftOpen })); return true;
+      case "toggleTerminal":
+        // The terminal runs in a thread's folder, so there is none on the dashboard.
+        if (!isRemoteActive && (showDashboard || !activeChat)) { showToast(t("スレッドを開くとターミナルを使えます")); return true; }
+        setUi((prev) => ({ ...prev, termOpen: !prev.termOpen })); return true;
+      default: {
+        const remote = isRemoteActive && activeRemotePeer;
+        const target = remote
+          ? threadTabFor(action, activeRemoteWsTabs, activeRemote?.chatId ?? null)
+          : threadTabFor(action, wsTabs.map((c) => c.id), showDashboard ? null : ui.activeChatId);
+        if (!target) return false;
+        if (remote) activateRemoteChat(remote.id, target);
+        else activateChat(target);
+        return true;
+      }
+    }
+  });
+  // Escape hatch: custom theme CSS can hide the very controls that turn it off.
+  const toggleThemeCss = React.useEffectEvent(() => {
+    const off = !ui.customCssOff;
+    setUi((prev) => ({ ...prev, customCssOff: off }));
+    showToast(off ? t("カスタム CSS を無効にしました") : t("カスタム CSS を有効にしました"));
+  });
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.altKey && event.shiftKey && event.code === "KeyU") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) toggleThemeCss();
+        return;
+      }
       if (!IS_MAC && event.ctrlKey && !event.metaKey && !event.altKey
-        && event.target instanceof Element && event.target.closest(".term-host, .xterm")) return;
+        && event.target instanceof Element && event.target.closest(".term-host, .xterm")
+        && !(event.shiftKey && appShortcut(event, false)?.kind === "toggleTerminal")) return;
+      const appAction = event.defaultPrevented ? null : appShortcut(event, IS_MAC);
+      if (appAction) {
+        if (event.repeat && appAction.kind !== "nextThread" && appAction.kind !== "previousThread") event.preventDefault();
+        else if (runAppShortcut(appAction)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
       const action = rightShortcut(event, IS_MAC);
       if (action && !event.defaultPrevented && runRightShortcut(action)) {
         event.preventDefault();
@@ -3288,6 +3361,7 @@ function App() {
       />
       <div className="app">
       {ui.leftOpen && (
+<ErrorBoundary area="sidebar" resetKey={JSON.stringify([ui.activeChatId, activeRemote?.peerId, activeRemote?.chatId, showDashboard])}>
         <LeftSidebar
           ui={ui}
           setUi={setUi}
@@ -3332,10 +3406,12 @@ function App() {
           closeRemoteTab={closeRemoteTab}
           stopChatSessions={stopChatSessions}
         />
+</ErrorBoundary>
       )}
       {ui.leftOpen && <div className="resizer v" onMouseDown={startDrag("left")} />}
 
       <div className={`workspace-stage${ui.rightOpen && ui.rightExpanded ? " right-expanded" : ""}`}>
+<ErrorBoundary area="chat" resetKey={JSON.stringify([ui.activeChatId, activeRemote?.peerId, activeRemote?.chatId, showDashboard])}>
       <ChatPane
         openAppView={openAppView}
         ui={ui}
@@ -3434,6 +3510,9 @@ function App() {
         activateChat={activateChat}
         respondApproval={respondApproval}
         respondChanges={respondChanges}
+        restoreBefore={restoreBefore}
+        pickCheckpoint={pickCheckpoint}
+        forkThread={forkThread}
         worktreeCardAction={worktreeCardAction}
         respondPolicy={respondPolicy}
         updatePolicyTask={updatePolicyTask}
@@ -3444,9 +3523,11 @@ function App() {
         forceSendQueuedDirect={forceSendQueuedDirect}
         startDrag={startDrag}
       />
+</ErrorBoundary>
 
       {ui.rightOpen && <div className="resizer v" onMouseDown={startDrag("right")} />}
       {(ui.rightOpen || openRightTabs.some(tab => isBrowserRightTab(tab) || tab.startsWith("app:"))) && (
+<ErrorBoundary area="right-pane" resetKey={JSON.stringify([ui.activeChatId, activeRemote?.peerId, activeRemote?.chatId, showDashboard])}>
         <RightPane
           openBrowserUrl={openBrowserUrl}
           openProjectFile={openProjectFile}
@@ -3473,7 +3554,6 @@ function App() {
           onAddDecisionLog={addDecisionLogEntry}
           onEditDecisionLog={editDecisionLogEntry}
           onRemoveDecisionLog={deleteDecisionLogEntry}
-          onUpdateThreadSummary={updateThreadSummary}
           onResetRemoteSessions={(peerId, chatId, agentIds) => sendRemoteFrame(peerId, { type: "reset-sessions", chatId, agentIds })}
           onAddRemoteDecisionLog={(peerId, chatId, text) => sendRemoteFrame(peerId, { type: "decision-log", chatId, action: "add", text })}
           onEditRemoteDecisionLog={(peerId, chatId, index, text) => sendRemoteFrame(peerId, { type: "decision-log", chatId, action: "edit", index, text })}
@@ -3525,7 +3605,9 @@ function App() {
           runGitSync={runGitSync}
           submitGhPr={submitGhPr}
           requestPrReview={requestPrReview}
+          requestCiFix={requestCiFix}
           createThreadFromIssue={createThreadFromIssue}
+          createThreadFromTracker={createThreadFromTracker}
           insertIntoComposer={insertIntoComposer}
           restoreFromTranscript={restoreFromTranscript}
           winLabel={winLabel}
@@ -3541,13 +3623,16 @@ function App() {
           agentStatus={agentStatus}
           partModelEffort={partModelEffort}
         />
+</ErrorBoundary>
       )}
+      <ErrorBoundary area="quick-open" resetKey={quickOpen} onError={closeFailedDialog}>
       <QuickOpen open={quickOpen} onOpenChange={setQuickOpen} blocked={!!modal && modal.kind !== "settings"}
-        chats={ui.chats} projects={ui.projects} localAgentName={agentName} peers={ui.remotePeers ?? []}
+        chats={ui.chats} messages={ui.messages} projects={ui.projects} localAgentName={agentName} peers={ui.remotePeers ?? []}
         remoteStates={remoteStates} lang={ui.lang ?? "ja"} canNewThread={canQuickCreate} onSelect={selectQuickOpen} />
+      </ErrorBoundary>
       {modal?.kind === "settings" && (
-        <React.Suspense fallback={null}>
-          <SettingsLayer ui={ui} setUi={setUi} close={() => setModal(null)} navigation={modal} updaterState={updaterState} onCheckForUpdates={checkForUpdates} onInstallUpdateAndRestart={installUpdateAndRestart} defaultRoot={defaultRoot} avatars={displayAvatars} avatarFrames={avatarFrames} onAvatarChanged={handleAvatarChanged} onAvatarFrameChanged={handleAvatarFrameChanged} onAgentsChanged={() => void loadAdapters().catch(() => undefined)} decisionAdapters={decisionAdapters} decisionCredState={decisionCredState} onRefreshDecisionCredState={refreshDecisionCredState}
+        <ErrorBoundary area="dialog" resetKey={modal} onError={closeFailedDialog}><React.Suspense fallback={null}>
+          <SettingsLayer automations={{ agents: agentList, agentName, onRun: runAutomationNow, onOpenThread: activateChat }} ui={ui} setUi={setUi} close={() => setModal(null)} navigation={modal} updaterState={updaterState} onCheckForUpdates={checkForUpdates} onInstallUpdateAndRestart={installUpdateAndRestart} defaultRoot={defaultRoot} avatars={displayAvatars} avatarFrames={avatarFrames} onAvatarChanged={handleAvatarChanged} onAvatarFrameChanged={handleAvatarFrameChanged} onAgentsChanged={() => void loadAdapters().catch(() => undefined)} decisionAdapters={decisionAdapters} decisionCredState={decisionCredState} onRefreshDecisionCredState={refreshDecisionCredState}
             restartPendingAdapters={restartPendingAdapters}
             onRestartPendingChange={(adapterId, pending) => {
               setRestartPendingAdapters((prev) => {
@@ -3583,7 +3668,7 @@ function App() {
             onRemoveRemotePeer={removeRemotePeer}
             onOpenHireModal={() => setModal({ kind: "hireAgent" })}
           />
-        </React.Suspense>
+        </React.Suspense></ErrorBoundary>
       )}
       </div>
 
@@ -3673,7 +3758,7 @@ function App() {
         );
       })()}
       {modal?.kind === "hireAgent" && (
-        <React.Suspense fallback={null}>
+        <ErrorBoundary area="dialog" resetKey={modal} onError={closeFailedDialog}><React.Suspense fallback={null}>
           <AgentHireModal
             ui={ui}
             setUi={setUi}
@@ -3686,12 +3771,12 @@ function App() {
             onOpenDm={openDm}
             onClose={() => setModal(null)}
           />
-        </React.Suspense>
+        </React.Suspense></ErrorBoundary>
       )}
       {modal && modal.kind !== "settings" && modal.kind !== "hireAgent" && modal.kind !== "addRemoteProject" && modal.kind !== "editRemoteProject" && modal.kind !== "addRemotePeer" && modal.kind !== "renameRemotePeer" && modal.kind !== "renameRemoteChat" && modal.kind !== "remoteParticipants" && (
-        <React.Suspense fallback={null}>
+        <ErrorBoundary area="dialog" resetKey={modal} onError={closeFailedDialog}><React.Suspense fallback={null}>
           <ModalLayer modal={modal} setModal={setModal} ui={ui} setUi={setUi} defaultRoot={defaultRoot} onPickProject={(pid, parts, roles) => { createChat(pid, null, parts, undefined, undefined, roles); setModal(null); }} />
-        </React.Suspense>
+        </React.Suspense></ErrorBoundary>
       )}
       {modal?.kind !== "settings" && (
         updaterState.status === "downloading"
@@ -3771,4 +3856,4 @@ function App() {
 }
 
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<ErrorBoundary area="app" variant="app"><App /></ErrorBoundary>);

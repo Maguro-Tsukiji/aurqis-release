@@ -940,3 +940,326 @@ async fn git_diff(cwd: String) -> Result<String, String> {
     .await
     .map_err(|e| format!("git diff task failed: {e}"))?
 }
+
+/// True only when removing the worktree and its branch cannot lose work: no
+/// uncommitted files, and nothing on the branch or on the worktree's own HEAD
+/// (the agent may have detached it or switched branches) that the project's
+/// HEAD lacks. Any git failure counts as "keep it".
+fn worktree_is_disposable(info: &WorktreeInfo) -> bool {
+    let merged = |dir: &str, range: &str| {
+        run_git_checked(dir, &["rev-list", "--count", range]).is_ok_and(|n| n.trim() == "0")
+    };
+    let Ok(project_head) = run_git_checked(&info.repo, &["rev-parse", "HEAD"]) else { return false };
+    run_git_checked(&info.path, &["status", "--porcelain=v1"]).is_ok_and(|s| s.trim().is_empty())
+        && merged(&info.repo, &format!("HEAD..{}", info.branch))
+        && merged(&info.path, &format!("{}..HEAD", project_head.trim()))
+}
+
+// ---------- Checkpoints ----------
+// The worktree's files are recorded before every turn so a bad turn can be
+// undone. Each checkpoint is a commit under refs/worktree/, a namespace git
+// keeps private to this worktree and deletes together with it. The agent's
+// branch and index are never touched while recording.
+
+const CHECKPOINT_REFS: &str = "refs/worktree/aurqis/checkpoints";
+const CHECKPOINT_LIMIT: usize = 30;
+
+fn run_git_indexed(cwd: &str, index: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(cwd).args(args).env("GIT_INDEX_FILE", index);
+    for role in ["AUTHOR", "COMMITTER"] {
+        cmd.env(format!("GIT_{role}_NAME"), "AURQIS").env(format!("GIT_{role}_EMAIL"), "aurqis@localhost");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = cmd.output().map_err(|e| format!("git failed to start: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// Write every non-ignored file as a tree, through a throwaway copy of the
+/// index (copying keeps git's stat cache, so unchanged files are not re-read).
+fn snapshot_tree(path: &str) -> Result<(String, PathBuf), String> {
+    let git_dir = PathBuf::from(run_git_checked(path, &["rev-parse", "--absolute-git-dir"])?.trim());
+    let index = git_dir.join("aurqis-checkpoint-index");
+    if git_dir.join("index").exists() {
+        std::fs::copy(git_dir.join("index"), &index).map_err(|e| format!("cannot copy index: {e}"))?;
+    }
+    let tree = run_git_indexed(path, &index, &["add", "-A"])
+        .and_then(|_| run_git_indexed(path, &index, &["write-tree"]));
+    let _ = std::fs::remove_file(&index);
+    tree.map(|tree| (tree, index))
+}
+
+/// Checkpoints as (id, kind, commit), oldest first. The id is the epoch
+/// milliseconds at which it was taken.
+fn list_checkpoints(path: &str) -> Result<Vec<(u64, String, String)>, String> {
+    let out = run_git_checked(path, &["for-each-ref", "--format=%(refname:lstrip=4) %(objectname) %(contents:subject)", CHECKPOINT_REFS])?;
+    let mut items: Vec<_> = out.lines().filter_map(|line| {
+        let mut parts = line.splitn(3, ' ');
+        let id = parts.next()?.parse().ok()?;
+        let commit = parts.next()?.to_string();
+        Some((id, parts.next().unwrap_or("turn").to_string(), commit))
+    }).collect();
+    items.sort();
+    Ok(items)
+}
+
+fn create_checkpoint(path: &str, kind: &str) -> Result<u64, String> {
+    let (tree, index) = snapshot_tree(path)?;
+    let head = run_git_checked(path, &["rev-parse", "HEAD"])?.trim().to_string();
+    let existing = list_checkpoints(path)?;
+    if let Some((id, _, commit)) = existing.last() {
+        let same = run_git_checked(path, &["rev-parse", &format!("{commit}^{{tree}}"), &format!("{commit}^")])
+            .is_ok_and(|out| out.split_whitespace().eq([tree.as_str(), head.as_str()]));
+        if same { return Ok(*id); }
+    }
+    let commit = run_git_indexed(path, &index, &["commit-tree", &tree, "-p", &head, "-m", kind])?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let id = now.max(existing.last().map_or(0, |(id, ..)| id + 1));
+    run_git_checked(path, &["update-ref", &format!("{CHECKPOINT_REFS}/{id}"), &commit])?;
+    for (old, ..) in existing.iter().take((existing.len() + 1).saturating_sub(CHECKPOINT_LIMIT)) {
+        let _ = run_git_checked(path, &["update-ref", "-d", &format!("{CHECKPOINT_REFS}/{old}")]);
+    }
+    Ok(id)
+}
+
+fn checkpoint_commit(path: &str, id: u64) -> Result<String, String> {
+    list_checkpoints(path)?
+        .into_iter()
+        .find(|(item, ..)| *item == id)
+        .map(|(.., commit)| commit)
+        .ok_or_else(|| "このチェックポイントは見つかりません".to_string())
+}
+
+/// Files that restoring `id` would change.
+fn checkpoint_changes(path: &str, id: u64) -> Result<Vec<String>, String> {
+    let commit = checkpoint_commit(path, id)?;
+    let (tree, _) = snapshot_tree(path)?;
+    let out = run_git_checked(path, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", &commit, &tree])?;
+    Ok(out.lines().map(str::to_string).collect())
+}
+
+/// Put files and branch back to `id`. The present state is recorded first and
+/// its id returned, so a restore can itself be undone (commits included).
+fn restore_checkpoint(info: &WorktreeInfo, id: u64) -> Result<u64, String> {
+    let path = info.path.as_str();
+    let commit = checkpoint_commit(path, id)?;
+    let current = run_git_checked(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if current.trim() != info.branch {
+        return Err(format!("作業ツリーが別のブランチ（{}）にあるため戻せません", current.trim()));
+    }
+    let undo = create_checkpoint(path, "restore")?;
+    // Staging everything first lets read-tree delete files added since.
+    run_git_checked(path, &["add", "-A"])?;
+    run_git_checked(path, &["read-tree", "--reset", "-u", &commit])?;
+    run_git_checked(path, &["reset", "-q", "--mixed", &format!("{commit}^")])?;
+    Ok(undo)
+}
+
+impl HostState {
+    /// Record the worktree before a turn. Never blocks the turn: a failure
+    /// only means this turn cannot be undone.
+    async fn checkpoint_before_turn(&self, session_id: &str) {
+        let Some(info) = self.worktrees.lock().unwrap().get(session_id).cloned() else { return };
+        let result = tauri::async_runtime::spawn_blocking(move || create_checkpoint(&info.path, "turn")).await;
+        if let Ok(Err(err)) = result {
+            eprintln!("[checkpoint] {session_id}: {err}");
+        }
+    }
+}
+
+#[tauri::command]
+async fn worktree_checkpoints(state: State<'_, HostState>, session_id: String) -> Result<Value, String> {
+    let info = state.worktrees.lock().unwrap().get(&session_id).cloned();
+    let Some(info) = info else { return Ok(json!([])) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let items = list_checkpoints(&info.path)?;
+        Ok(items.into_iter().map(|(id, kind, _)| json!({ "id": id, "kind": kind })).collect())
+    })
+    .await
+    .map_err(|e| format!("checkpoint task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn worktree_checkpoint_changes(
+    state: State<'_, HostState>,
+    session_id: String,
+    id: u64,
+) -> Result<Vec<String>, String> {
+    let info = state.worktrees.lock().unwrap().get(&session_id).cloned()
+        .ok_or("このセッションに worktree はありません")?;
+    tauri::async_runtime::spawn_blocking(move || checkpoint_changes(&info.path, id))
+        .await
+        .map_err(|e| format!("checkpoint task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn worktree_restore(state: State<'_, HostState>, session_id: String, id: u64) -> Result<u64, String> {
+    let info = state.worktrees.lock().unwrap().get(&session_id).cloned()
+        .ok_or("このセッションに worktree はありません")?;
+    let adapter_id = state.sessions.lock().unwrap().get(&session_id).cloned();
+    if adapter_id.is_some_and(|adapter| state.has_active_turn_for_session(&adapter, &session_id)) {
+        return Err("エージェントが応答中です。停止してから戻してください".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || restore_checkpoint(&info, id))
+        .await
+        .map_err(|e| format!("checkpoint task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        run_git_checked(dir.to_str().unwrap(), args).unwrap()
+    }
+
+    fn commit(dir: &std::path::Path, name: &str, text: &str) {
+        std::fs::write(dir.join(name), text).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", name]);
+    }
+
+    struct Fixture { root: PathBuf, repo: PathBuf, info: WorktreeInfo }
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+    }
+
+    fn fixture(name: &str) -> Fixture {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("aurqis-wt-{name}-{nanos}"));
+        let (repo, wt) = (root.join("repo"), root.join("wt"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        commit(&repo, "a.txt", "a\n");
+        git(&repo, &["worktree", "add", "-q", "-b", "aurqis2/s", wt.to_str().unwrap(), "HEAD"]);
+        let info = WorktreeInfo {
+            path: wt.to_string_lossy().into(), repo: repo.to_string_lossy().into(),
+            branch: "aurqis2/s".into(), provision: String::new(), created_at: 0,
+        };
+        Fixture { root, repo, info }
+    }
+
+    #[test]
+    fn untouched_or_merged_worktree_is_disposable() {
+        let f = fixture("clean");
+        assert!(worktree_is_disposable(&f.info));
+        commit(std::path::Path::new(&f.info.path), "work.txt", "work\n");
+        git(&f.repo, &["merge", "-q", "--ff-only", "aurqis2/s"]);
+        assert!(worktree_is_disposable(&f.info));
+    }
+
+    #[test]
+    fn uncommitted_changes_keep_the_worktree() {
+        let f = fixture("dirty");
+        std::fs::write(std::path::Path::new(&f.info.path).join("new.txt"), "x").unwrap();
+        assert!(!worktree_is_disposable(&f.info));
+    }
+
+    #[test]
+    fn unmerged_commits_keep_the_worktree() {
+        let f = fixture("ahead");
+        commit(std::path::Path::new(&f.info.path), "work.txt", "work\n");
+        assert!(!worktree_is_disposable(&f.info));
+    }
+
+    #[test]
+    fn detached_commits_keep_the_worktree() {
+        let f = fixture("detached");
+        let wt = std::path::Path::new(&f.info.path);
+        git(wt, &["checkout", "-q", "--detach"]);
+        commit(wt, "work.txt", "work\n");
+        assert!(!worktree_is_disposable(&f.info));
+    }
+
+    #[test]
+    fn git_failure_keeps_the_worktree() {
+        let mut f = fixture("broken");
+        f.info.branch = "aurqis2/missing".into();
+        assert!(!worktree_is_disposable(&f.info));
+    }
+
+    fn read(f: &Fixture, name: &str) -> Option<String> {
+        std::fs::read_to_string(std::path::Path::new(&f.info.path).join(name)).ok().map(|s| s.replace('\r', ""))
+    }
+
+    #[test]
+    fn restore_brings_back_files_and_branch_and_can_be_undone() {
+        let f = fixture("restore");
+        let wt = std::path::Path::new(&f.info.path);
+        std::fs::write(wt.join("draft.txt"), "draft\n").unwrap();
+        let head = git(wt, &["rev-parse", "HEAD"]);
+        let before = create_checkpoint(&f.info.path, "turn").unwrap();
+        assert_eq!(git(wt, &["status", "--porcelain=v1"]).trim(), "?? draft.txt");
+
+        std::fs::remove_file(wt.join("draft.txt")).unwrap();
+        commit(wt, "a.txt", "broken\n");
+        std::fs::write(wt.join("extra.txt"), "extra\n").unwrap();
+        let mut changed = checkpoint_changes(&f.info.path, before).unwrap();
+        changed.sort();
+        assert_eq!(changed, ["a.txt", "draft.txt", "extra.txt"]);
+
+        let undo = restore_checkpoint(&f.info, before).unwrap();
+        assert_eq!(read(&f, "a.txt").as_deref(), Some("a\n"));
+        assert_eq!(read(&f, "draft.txt").as_deref(), Some("draft\n"));
+        assert_eq!(read(&f, "extra.txt"), None);
+        assert_eq!(git(wt, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(wt, &["status", "--porcelain=v1"]).trim(), "?? draft.txt");
+
+        restore_checkpoint(&f.info, undo).unwrap();
+        assert_eq!(read(&f, "a.txt").as_deref(), Some("broken\n"));
+        assert_eq!(read(&f, "draft.txt"), None);
+        assert_eq!(read(&f, "extra.txt").as_deref(), Some("extra\n"));
+        assert_ne!(git(wt, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn restore_leaves_ignored_files_alone() {
+        let f = fixture("ignored");
+        let wt = std::path::Path::new(&f.info.path);
+        commit(wt, ".gitignore", ".env\n");
+        let id = create_checkpoint(&f.info.path, "turn").unwrap();
+        std::fs::write(wt.join(".env"), "KEY=1").unwrap();
+        std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
+        restore_checkpoint(&f.info, id).unwrap();
+        assert_eq!(read(&f, ".env").as_deref(), Some("KEY=1"));
+        assert_eq!(read(&f, "a.txt").as_deref(), Some("a\n"));
+    }
+
+    #[test]
+    fn checkpoints_skip_repeats_stay_private_and_are_capped() {
+        let f = fixture("cap");
+        let wt = std::path::Path::new(&f.info.path);
+        let first = create_checkpoint(&f.info.path, "turn").unwrap();
+        assert_eq!(create_checkpoint(&f.info.path, "turn").unwrap(), first);
+        for n in 0..CHECKPOINT_LIMIT + 2 {
+            std::fs::write(wt.join("a.txt"), format!("{n}\n")).unwrap();
+            create_checkpoint(&f.info.path, "turn").unwrap();
+        }
+        let ids = list_checkpoints(&f.info.path).unwrap();
+        assert_eq!(ids.len(), CHECKPOINT_LIMIT);
+        assert!(ids.iter().all(|(id, ..)| *id != first));
+        assert!(checkpoint_changes(&f.info.path, first).is_err());
+        assert!(list_checkpoints(&f.info.repo).unwrap().is_empty());
+        assert!(!git(&f.repo, &["log", "--all", "--format=%s"]).contains("turn"));
+    }
+
+    #[test]
+    fn restore_refuses_another_branch() {
+        let f = fixture("branch");
+        let wt = std::path::Path::new(&f.info.path);
+        let id = create_checkpoint(&f.info.path, "turn").unwrap();
+        git(wt, &["checkout", "-q", "-b", "elsewhere"]);
+        assert!(restore_checkpoint(&f.info, id).is_err());
+    }
+}

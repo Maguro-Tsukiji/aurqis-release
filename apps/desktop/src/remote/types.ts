@@ -38,6 +38,7 @@ export interface PeerHostDevice {
   pairedAt: number;
   lastSeen: number;
   online: boolean;
+  push?: boolean; // the phone asked for push notifications
 }
 
 export interface PeerHostPairInfo {
@@ -174,7 +175,6 @@ export interface PeerChat {
   participants: string[];
   participantRoles?: Record<string, ThreadAgentRole>;
   decisionLog?: string[];
-  threadSummary?: string;
   awaitingDecision?: { byAgentId: string; summary: string; at: number } | null;
   sessionAgents: string[];
   pinned?: boolean;

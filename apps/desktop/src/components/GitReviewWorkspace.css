@@ -3,7 +3,10 @@
 .review-tools, .review-commit, .review-file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .review-tools, .review-commit { border-bottom: 1px solid var(--line); padding: 5px 0 8px; font-size: 12px; }
 .review-tools button, .review-file-head button, .review-more, .review-commit button { background: var(--panel2); border-radius: 4px; padding: 3px 6px; }
-.review-tools input[type=search], .review-commit input:not([type]) { min-width: 9ch; flex: 1; }
+.review-tools input[type=search] { min-width: 9ch; flex: 1; }
+.review-commit input:not([type]) { flex: 1 0 100%; min-width: 0; }
+.review-commit button.primary { margin-inline-start: auto; padding: 4px 14px; background: var(--accent); color: #fff; }
+.review-commit button:disabled { opacity: .45; cursor: default; }
 .review-tools select { max-width: 100%; }
 .review-group h4 { margin: 10px 0 5px; font-size: 12px; overflow-wrap: anywhere; }
 .review-file { border-top: 1px solid var(--line); min-width: 0; }

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { t, currentLang } from "../i18n";
+import { t, currentLang, tf } from "../i18n";
 import { confirm } from "../confirm-dialog";
 import { openContextMenu } from "../context-menu";
 import type { AppModal, ChatThread, Project, UiState } from "../types";
@@ -107,13 +107,13 @@ export function ThreadRow({ c, active, pending, menuFor, setMenuFor, deleteArm, 
         <button className="mini dots" onClick={() => (open ? close() : setMenuFor(c.id))}>…</button>
         {open && (
           <div className="menu">
-            <button onClick={() => { close(); patchChat(c.id, { pinned: !c.pinned }); }}>{c.pinned ? "📌 ピン留めを外す" : "📌 ピン留め"}</button>
-            <button onClick={() => { close(); setModal({ kind: "renameThread", chatId: c.id }); }}>✏️ 名前を変更</button>
-            {!c.dmAgent && <button onClick={() => { close(); setModal({ kind: "participants", chatId: c.id }); }}>👥 参加者を変更</button>}
-            <button onClick={() => { close(); onArchive(c.id, !c.archived); }}>{c.archived ? "📤 アーカイブ解除" : "🗄 アーカイブ"}</button>
+            <button onClick={() => { close(); patchChat(c.id, { pinned: !c.pinned }); }}>{c.pinned ? t("📌 ピン留めを外す") : t("📌 ピン留め")}</button>
+            <button onClick={() => { close(); setModal({ kind: "renameThread", chatId: c.id }); }}>{t("✏️ 名前を変更")}</button>
+            {!c.dmAgent && <button onClick={() => { close(); setModal({ kind: "participants", chatId: c.id }); }}>{t("👥 参加者を変更")}</button>}
+            <button onClick={() => { close(); onArchive(c.id, !c.archived); }}>{c.archived ? t("📤 アーカイブ解除") : t("🗄 アーカイブ")}</button>
             {deleteArm === c.id
-              ? <button className="danger" onClick={() => { close(); onDelete(c.id); }}>🗑 本当に削除する</button>
-              : <button className="danger" onClick={() => setDeleteArm(c.id)}>🗑 削除</button>}
+              ? <button className="danger" onClick={() => { close(); onDelete(c.id); }}>{t("🗑 本当に削除する")}</button>
+              : <button className="danger" onClick={() => setDeleteArm(c.id)}>{t("🗑 削除")}</button>}
           </div>
         )}
       </div>
@@ -229,17 +229,17 @@ export function ProjectBlock({ p, ui, setUi, menuFor, setMenuFor, setModal, thre
       <div className="proj-row" onContextMenu={onProjContextMenu}>
         <button className="mini" onClick={() => setUi((prev) => ({ ...prev, projects: prev.projects.map((x) => (x.id === p.id ? { ...x, collapsed: !x.collapsed } : x)) }))}>{expanded ? "▾" : "▸"}</button>
         <span className="proj-folder"><FolderIco size={15} /></span>
-        <span className="proj-name clickable" title={`${p.folder}（クリックでワークスペース切替）`} onClick={onSelectProject}>{p.name}</span>
+        <span className="proj-name clickable" title={tf("{folder}（クリックでワークスペース切替）", { folder: p.folder })} onClick={onSelectProject}>{p.name}</span>
         <button className="mini" title={t("このプロジェクトで新規スレッド")} onClick={onNewThread}>＋</button>
         <div className="menu-wrap">
           <button className="mini" onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}>…</button>
           {menuFor === p.id && (
             <div className="menu">
-              <button onClick={() => { setMenuFor(null); setModal({ kind: "rename", projectId: p.id }); }}>名前変更</button>
-              <button onClick={() => { setMenuFor(null); void invoke("open_folder", { path: p.folder }).catch(() => undefined); }}>フォルダを開く</button>
-              <button onClick={() => { setMenuFor(null); setModal({ kind: "memory", projectId: p.id }); }}>プロジェクトメモリ</button>
-              <button onClick={() => { setMenuFor(null); setUi((prev) => ({ ...prev, projects: prev.projects.map((x) => (x.id === p.id ? { ...x, archived: true } : x)) })); }}>アーカイブ</button>
-              <button onClick={() => { setMenuFor(null); setUi((prev) => ({ ...prev, projects: prev.projects.filter((x) => x.id !== p.id), chats: prev.chats.map((c) => (c.projectId === p.id ? { ...c, projectId: null } : c)) })); }}>削除</button>
+              <button onClick={() => { setMenuFor(null); setModal({ kind: "rename", projectId: p.id }); }}>{t("名前変更")}</button>
+              <button onClick={() => { setMenuFor(null); void invoke("open_folder", { path: p.folder }).catch(() => undefined); }}>{t("フォルダを開く")}</button>
+              <button onClick={() => { setMenuFor(null); setModal({ kind: "memory", projectId: p.id }); }}>{t("プロジェクトメモリ")}</button>
+              <button onClick={() => { setMenuFor(null); setUi((prev) => ({ ...prev, projects: prev.projects.map((x) => (x.id === p.id ? { ...x, archived: true } : x)) })); }}>{t("アーカイブ")}</button>
+              <button onClick={() => { setMenuFor(null); setUi((prev) => ({ ...prev, projects: prev.projects.filter((x) => x.id !== p.id), chats: prev.chats.map((c) => (c.projectId === p.id ? { ...c, projectId: null } : c)) })); }}>{t("削除")}</button>
             </div>
           )}
         </div>
@@ -254,11 +254,11 @@ export function ProjectBlock({ p, ui, setUi, menuFor, setMenuFor, setModal, thre
               onSelect={onSelectChat} onArchive={onArchiveChat} onDelete={onDeleteChat}
               onStopSessions={onStopSessions} />
           ))}
-          {visibleThreads.length === 0 && <div className="dim small">スレッドなし</div>}
+          {visibleThreads.length === 0 && <div className="dim small">{t("スレッドなし")}</div>}
           {!q && archivedThreads.length > 0 && (
             <>
               <button className="archived-toggle" onClick={() => setShowArchived((v) => !v)}>
-                {showArchived ? "▾" : "▸"} アーカイブ済み（{archivedThreads.length}）
+                {showArchived ? "▾" : "▸"} {tf("アーカイブ済み（{n}）", { n: archivedThreads.length })}
               </button>
               {showArchived && archivedThreads.map((c) => (
                 <ThreadRow key={c.id} c={c} active={c.id === (activeChatId === undefined ? ui.activeChatId : activeChatId)} pending={pendingCount(ui, c.id)}

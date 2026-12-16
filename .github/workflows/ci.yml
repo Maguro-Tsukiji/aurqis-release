@@ -79,3 +79,65 @@ jobs:
 
       - name: Cargo test
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  server:
+    name: Linux package (Server mode without a screen)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            libxdo-dev \
+            libssl-dev \
+            xvfb
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and install the package
+        run: |
+          pnpm --filter @aurqis2/desktop run tauri build --debug --bundles deb \
+            --config src-tauri/tauri.release.conf.json \
+            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          sudo dpkg -i target/debug/bundle/deb/*.deb
+          test -f /usr/lib/AURQIS/adapters/codex/main.py
+
+      - name: Start the server, pair and stop
+        run: |
+          set -euo pipefail
+          unset DISPLAY
+          aurqis2 serve > server.log 2>&1 &
+          server=$!
+          trap 'cat server.log' EXIT
+          for _ in $(seq 90); do grep -q 'Connection code' server.log && break; sleep 1; done
+          grep 'Connection code: [0-9]' server.log
+          curl -fsS http://127.0.0.1:18420/aurqis-discover
+          aurqis2 pair
+          kill -TERM "$server"
+          wait "$server"

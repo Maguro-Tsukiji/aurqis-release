@@ -6,14 +6,15 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     fs::File,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
+    mem::ManuallyDrop,
     net::TcpListener,
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},
         process::CommandExt,
     },
-    process::{ChildStdin, Command, Stdio},
+    process::{Command, Stdio},
     sync::Arc,
     time::Duration,
 };
@@ -46,6 +47,7 @@ extern "C" {
             usize,
             i64,
         ),
+        reply: extern "C" fn(*mut c_void, *const u8, usize),
         context: *mut c_void,
     ) -> i32;
     fn aurqis_pane_metadata_writer(process: *mut c_void, writer: *mut c_void) -> *mut c_void;
@@ -88,6 +90,32 @@ extern "C" fn write_title(
     }
 }
 
+// DevTools results share the metadata pipe. Titles never start with this key.
+const DEVTOOLS_PREFIX: &str = "{\"devtools\":";
+
+extern "C" fn write_devtools(context: *mut c_void, message: *const u8, len: usize) {
+    let message = unsafe { std::slice::from_raw_parts(message, len) };
+    if message.contains(&b'\n') {
+        return; // Chromium escapes newlines in JSON. Never split one result into two lines.
+    }
+    let pipe = unsafe { &mut *context.cast::<File>() };
+    let line = [DEVTOOLS_PREFIX.as_bytes(), message, b"}\n"].concat();
+    let _ = pipe.write_all(&line);
+}
+
+/// Reads the first stdin line without buffering past it: the rest of the
+/// stream carries DevTools calls for the native message loop.
+fn bootstrap_line() -> std::io::Result<String> {
+    let mut input =
+        ManuallyDrop::new(unsafe { File::from_raw_handle(std::io::stdin().as_raw_handle()) });
+    let mut line = Vec::new();
+    let mut byte = [0u8];
+    while input.read(&mut byte)? == 1 && byte[0] != b'\n' && line.len() < 64 * 1024 {
+        line.push(byte[0]);
+    }
+    String::from_utf8(line).map_err(std::io::Error::other)
+}
+
 pub fn subprocess() -> Option<i32> {
     let code = unsafe { aurqis_cef_subprocess() };
     if code >= 0 {
@@ -98,10 +126,9 @@ pub fn subprocess() -> Option<i32> {
     }
     // The capability never appears on the process command line. The parent
     // assigns our kill-on-close Job Object before releasing this bootstrap.
-    let mut params = String::new();
-    if std::io::stdin().lock().read_line(&mut params).is_err() {
+    let Ok(params) = bootstrap_line() else {
         return Some(1);
-    }
+    };
     let Ok((parent, parent_pid, page, writer)) =
         serde_json::from_str::<(usize, u32, String, usize)>(&params)
     else {
@@ -115,6 +142,7 @@ pub fn subprocess() -> Option<i32> {
             parent_pid,
             wide.as_ptr(),
             write_title,
+            write_devtools,
             (&mut pipe as *mut File).cast(),
         )
     })
@@ -132,7 +160,10 @@ type Edges = [i32; 4];
 struct Pane {
     container: usize,
     bounds: Edges,
-    control: Option<ChildStdin>,
+    /// Feeds the thread that owns the worker's stdin. Dropping it closes stdin.
+    control: Option<std::sync::mpsc::Sender<String>>,
+    replies: HashMap<u64, oneshot::Sender<Value>>,
+    next_call: u64,
     navigation: Navigation,
     commands: mpsc::UnboundedSender<String>,
     relay: tauri::async_runtime::JoinHandle<()>,
@@ -154,6 +185,7 @@ impl Pane {
         }
         let _ = self.position(false);
         self.control.take(); // EOF asks the worker to drain the SDK before quitting.
+        self.replies.clear(); // Wakes callers that still wait for a DevTools result.
         let job = Arc::downgrade(&self.job);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -415,10 +447,23 @@ fn start(window: &WebviewWindow, id: u64, bounds: Edges, legacy: bool) -> Result
             let _ = dispatch(&relay_app, id, &relay_job, error, true);
         }
     });
+    // Writing from the UI thread could block on a worker that stopped reading.
+    let (control_tx, control_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for call in control_rx {
+            if writeln!(control, "{call}").is_err() {
+                break;
+            }
+        }
+    });
     let cleanup_job = job.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // This pipe has exactly one non-inheritable writer in the SDK worker.
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            if line.starts_with(DEVTOOLS_PREFIX) {
+                deliver_reply(&app, id, &cleanup_job, &line);
+                continue;
+            }
             let Ok(sample) = serde_json::from_str::<Snapshot>(&line) else {
                 continue;
             };
@@ -451,12 +496,80 @@ fn start(window: &WebviewWindow, id: u64, bounds: Edges, legacy: bool) -> Result
     Ok(Pane {
         container: container as _,
         bounds,
-        control: Some(control),
+        control: Some(control_tx),
+        replies: HashMap::new(),
+        next_call: 1,
         navigation: Navigation::default(),
         commands: tx,
         relay,
         job,
     })
+}
+
+fn deliver_reply(app: &AppHandle, id: u64, job: &Arc<Job>, line: &str) {
+    let Ok(mut message) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let reply = message["devtools"].take();
+    let Some(call) = reply["id"].as_u64() else {
+        return; // Protocol events are never requested.
+    };
+    let source = job.clone();
+    let _ = app.run_on_main_thread(move || {
+        HOST.with_borrow_mut(|host| {
+            let Some(pane) = host.panes.get_mut(&id) else {
+                return;
+            };
+            if Arc::ptr_eq(&source, &pane.job) {
+                if let Some(waiting) = pane.replies.remove(&call) {
+                    let _ = waiting.send(reply);
+                }
+            }
+        })
+    });
+}
+
+/// Sends one DevTools call to a pane and waits for its result.
+pub async fn devtools(
+    window: &WebviewWindow,
+    session: u64,
+    method: &'static str,
+    params: Value,
+    limit: Option<Duration>,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("Unexpected pane host".into());
+    }
+    let (tx, rx) = oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            HOST.with_borrow_mut(|host| {
+                let Some(pane) = host.panes.get_mut(&session) else {
+                    return; // Dropping tx reports the missing pane.
+                };
+                let Some(control) = &pane.control else {
+                    return;
+                };
+                let id = pane.next_call;
+                pane.next_call += 1;
+                let call = json!({"id": id, "method": method, "params": params});
+                if control.send(call.to_string()).is_ok() {
+                    pane.replies.insert(id, tx);
+                }
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let reply = match limit {
+        Some(limit) => timeout(limit, rx)
+            .await
+            .map_err(|_| "The browser page did not respond".to_string())?,
+        None => rx.await,
+    };
+    let mut reply = reply.map_err(|_| "The browser tab is not available".to_string())?;
+    if let Some(message) = reply["error"]["message"].as_str() {
+        return Err(message.into());
+    }
+    Ok(reply["result"].take())
 }
 
 fn geometry(message: &Value) -> Result<Edges, String> {

@@ -1,6 +1,7 @@
 mod adapter;
 mod dot_config;
 mod github;
+mod gitlab;
 mod git_review;
 #[cfg(target_os = "macos")]
 mod right_tab_menu;
@@ -11,7 +12,9 @@ mod peer_host;
 mod peer_protocol;
 mod peer_rpc;
 mod project_files;
+mod push;
 mod secrets;
+mod ssh_tunnel;
 mod session_dispatch;
 mod updater;
 
@@ -39,6 +42,9 @@ struct AdapterDef {
     /// "pluginToggle"); when the Settings toggle for this adapter
     /// is on, the host injects AURQIS2_PLUGINS_ENABLED=1 at spawn.
     plugin_toggle: bool,
+    /// The adapter wraps an external CLI binary whose path can be
+    /// overridden from Settings (manifest "cliSelectable") via `--cli`.
+    cli_selectable: bool,
 }
 
 /// One credential an adapter package declares in its manifest: an
@@ -54,14 +60,42 @@ struct ManifestCredential {
 }
 
 /// A user-registered agent (Settings → Agents). Stored in agents.json in
-/// the app data dir; the adapter itself is any stdio program speaking
-/// the AURQIS2 adapter protocol.
+/// the app data dir. With `acp`, the command is a CLI that speaks the Agent
+/// Client Protocol and the bundled ACP adapter drives it; otherwise it is
+/// any stdio program speaking the AURQIS2 adapter protocol.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CustomAgent {
     id: String,
     name: String,
     command: String,
     args: Vec<String>,
+    #[serde(default)]
+    acp: bool,
+}
+
+impl CustomAgent {
+    fn into_def(self, root: &str) -> AdapterDef {
+        let (command, args) = if self.acp {
+            let adapter = std::path::Path::new(root).join("adapters").join("opencode").join("main.py");
+            let args = [
+                adapter.to_string_lossy().as_ref(),
+                "--agent-id", &self.id,
+                "--agent-name", &self.name,
+                // `=` keeps argparse from reading a leading dash as an option.
+                &format!("--acp-args={}", json!(self.args)),
+                "--cli", &self.command,
+            ]
+            .map(String::from)
+            .to_vec();
+            ("python".to_string(), args)
+        } else {
+            (self.command, self.args)
+        };
+        AdapterDef {
+            id: self.id, name: self.name, command, args, credentials: Vec::new(),
+            uses_decision: false, plugin_toggle: false, cli_selectable: self.acp,
+        }
+    }
 }
 
 static CUSTOM_AGENTS_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -117,6 +151,8 @@ struct AdapterSettings {
     plugins_enabled: bool,
     #[serde(default)]
     disabled_plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cli_path: Option<String>,
 }
 
 fn load_adapter_settings() -> HashMap<String, AdapterSettings> {
@@ -137,6 +173,26 @@ fn adapter_plugins_enabled(adapter_id: &str) -> bool {
 
 fn adapter_disabled_plugins(adapter_id: &str) -> Vec<String> {
     load_adapter_settings().get(adapter_id).map(|s| s.disabled_plugins.clone()).unwrap_or_default()
+}
+
+fn adapter_cli_path(adapter_id: &str) -> Option<String> {
+    load_adapter_settings()
+        .get(adapter_id)
+        .and_then(|s| s.cli_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn adapter_launch_args(base_args: &[String], cli_selectable: bool, cli_path: Option<&str>) -> Vec<String> {
+    let mut args = base_args.to_vec();
+    if cli_selectable {
+        if let Some(path) = cli_path.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--cli".to_string());
+            args.push(path.to_string());
+        }
+    }
+    args
 }
 
 fn decision_manifest_roots(app: &AppHandle) -> Vec<PathBuf> {
@@ -213,6 +269,109 @@ fn set_decision_adapter(app: AppHandle, state: State<'_, HostState>, adapter_id:
     Ok(json!({ "ok": true, "selectedAdapter": selected }))
 }
 
+/// Push local decision adapter selection and credentials to a paired online
+/// Tailnet peer directly in Rust (secret values never pass through the WebView).
+#[tauri::command]
+async fn sync_decision_to_peer(
+    peer_host: State<'_, peer_host::PeerHostState>,
+    peer_client: State<'_, peer_client::PeerClientState>,
+    peer_id: String,
+    adapter_id: Option<String>,
+) -> Result<Value, String> {
+    let Some(path) = DECISION_CREDENTIALS_PATH.get() else {
+        return Err("decision credentials path not initialised".to_string());
+    };
+    let mut payload = {
+        let _guard = DECISION_STORE_LOCK.lock().unwrap();
+        let store = secrets::load_decision_cred_store(path);
+        secrets::export_decision_sync_payload(&store, adapter_id.as_deref())
+    };
+    let has_creds = payload
+        .get("credentials")
+        .and_then(Value::as_object)
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+    let has_selected = payload
+        .get("selectedAdapter")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_creds && !has_selected {
+        return Err("同期できる意思決定アダプターの資格情報または選択設定がありません".to_string());
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        let host_name = peer_host
+            .status()
+            .get("hostName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !host_name.is_empty() {
+            obj.insert("fromHostName".to_string(), Value::String(host_name));
+        }
+    }
+    peer_client
+        .rpc(&peer_id, "decision_sync_import", payload, Some(15_000))
+        .await
+}
+
+/// Pull decision adapter selection and credentials from a paired online
+/// Tailnet peer directly into the local Rust secret store (secret values never
+/// pass through the WebView).
+#[tauri::command]
+async fn sync_decision_from_peer(
+    app: AppHandle,
+    state: State<'_, HostState>,
+    peer_client: State<'_, peer_client::PeerClientState>,
+    peer_id: String,
+    adapter_id: Option<String>,
+) -> Result<Value, String> {
+    let Some(path) = DECISION_CREDENTIALS_PATH.get().cloned() else {
+        return Err("decision credentials path not initialised".to_string());
+    };
+    let remote = peer_client
+        .rpc(
+            &peer_id,
+            "decision_sync_export",
+            json!({ "adapterId": adapter_id }),
+            Some(15_000),
+        )
+        .await?;
+    let selected_adapter = remote
+        .get("selectedAdapter")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let credentials: HashMap<String, HashMap<String, String>> = remote
+        .get("credentials")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| format!("invalid decision sync payload: {e}"))?
+        .unwrap_or_default();
+    if credentials.is_empty()
+        && selected_adapter
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err("リモート PC に同期できる意思決定アダプターの資格情報がありません".to_string());
+    }
+    let summary = {
+        let _guard = DECISION_STORE_LOCK.lock().unwrap();
+        secrets::merge_decision_cred_store(&path, selected_adapter.as_deref(), &credentials)?
+    };
+    state.shutdown_decision_adapters(&app);
+    let result = json!({
+        "ok": true,
+        "selectedAdapter": summary.selected_adapter,
+        "syncedAdapters": summary.synced_adapters,
+        "syncedKeys": summary.synced_keys,
+    });
+    let _ = app.emit("decision-creds-synced", result.clone());
+    Ok(result)
+}
+
 /// Read the stored mobile relay home secret, if present.
 #[tauri::command]
 fn mobile_relay_secret_get() -> Result<Option<String>, String> {
@@ -276,6 +435,8 @@ struct AgentManifest {
     uses_decision: bool,
     #[serde(default, rename = "pluginToggle")]
     plugin_toggle: bool,
+    #[serde(default, rename = "cliSelectable")]
+    cli_selectable: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -326,7 +487,7 @@ fn discover_agent_packages() -> Vec<AdapterDef> {
                     }
                 })
                 .collect();
-            let def = AdapterDef { id: m.id.clone(), name: m.name.clone(), command: m.entry.command.clone(), args, credentials: m.credentials.clone(), uses_decision: m.uses_decision, plugin_toggle: m.plugin_toggle };
+            let def = AdapterDef { id: m.id.clone(), name: m.name.clone(), command: m.entry.command.clone(), args, credentials: m.credentials.clone(), uses_decision: m.uses_decision, plugin_toggle: m.plugin_toggle, cli_selectable: m.cli_selectable };
             if let Some(existing) = defs.iter_mut().find(|d| d.id == m.id) {
                 *existing = def;
             } else {
@@ -354,7 +515,7 @@ fn adapter_defs() -> Vec<AdapterDef> {
             command: "python".to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
             credentials: Vec::new(),
-            uses_decision: false, plugin_toggle: false,
+            uses_decision: false, plugin_toggle: false, cli_selectable: false,
         });
     }
     // Packaged adapters (repo adapters/*/agent-adapter.json plus
@@ -376,7 +537,7 @@ fn adapter_defs() -> Vec<AdapterDef> {
             command: "python".to_string(),
             args: vec!["adapters/muse-queue/main.py".to_string()],
             credentials: Vec::new(),
-            uses_decision: false, plugin_toggle: false,
+            uses_decision: false, plugin_toggle: false, cli_selectable: false,
         });
     }
     for fb in [
@@ -386,7 +547,7 @@ fn adapter_defs() -> Vec<AdapterDef> {
             command: "node".to_string(),
             args: vec!["adapters/claude-code/src/main.mjs".to_string()],
             credentials: Vec::new(),
-            uses_decision: false, plugin_toggle: false,
+            uses_decision: false, plugin_toggle: false, cli_selectable: true,
         },
         AdapterDef {
             id: "codex".to_string(),
@@ -394,7 +555,7 @@ fn adapter_defs() -> Vec<AdapterDef> {
             command: "python".to_string(),
             args: vec!["adapters/codex/main.py".to_string()],
             credentials: Vec::new(),
-            uses_decision: false, plugin_toggle: false,
+            uses_decision: false, plugin_toggle: false, cli_selectable: true,
         },
     ] {
         if !defs.iter().any(|d| d.id == fb.id) {
@@ -408,7 +569,7 @@ fn adapter_defs() -> Vec<AdapterDef> {
         if defs.iter().any(|d| d.id == ca.id) {
             continue;
         }
-        defs.push(AdapterDef { id: ca.id, name: ca.name, command: ca.command, args: ca.args, credentials: Vec::new(), uses_decision: false, plugin_toggle: false });
+        defs.push(ca.into_def(&project_root()));
     }
     defs
 }
@@ -421,6 +582,10 @@ fn find_adapters_ancestor(start: &std::path::Path) -> Option<PathBuf> {
     }
     None
 }
+
+/// Where an installed AURQIS keeps its bundled files. On Windows this is the
+/// program's folder; on macOS and Linux it is not above the program.
+static RESOURCE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn project_root() -> String {
     if let Ok(root) = std::env::var("AURQIS2_PROJECT_ROOT") {
@@ -435,6 +600,9 @@ fn project_root() -> String {
                 return found.to_string_lossy().to_string();
             }
         }
+    }
+    if let Some(dir) = RESOURCE_DIR.get().filter(|dir| dir.join("adapters").is_dir()) {
+        return dir.to_string_lossy().to_string();
     }
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(found) = find_adapters_ancestor(&cwd) {
@@ -1006,7 +1174,11 @@ impl HostState {
                 let _ = app_handle.emit("adapter-event", event);
             }
         });
-        let args: Vec<String> = def.args.clone();
+        let args = adapter_launch_args(
+            &def.args,
+            def.cli_selectable,
+            adapter_cli_path(&def.id).as_deref(),
+        );
         let mut envs: Vec<(String, String)> = load_adapter_credentials()
             .get(&def.id)
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -1230,10 +1402,18 @@ impl HostState {
 
 #[tauri::command]
 fn list_adapters() -> Value {
+    let custom: Vec<String> = load_custom_agents().into_iter().map(|c| c.id).collect();
     Value::Array(
         adapter_defs()
             .iter()
-            .map(|d| json!({ "id": d.id.as_str(), "name": d.name.as_str(), "credentials": d.credentials, "pluginToggle": d.plugin_toggle }))
+            .map(|d| json!({
+                "id": d.id.as_str(),
+                "name": d.name.as_str(),
+                "credentials": d.credentials,
+                "pluginToggle": d.plugin_toggle,
+                "cliSelectable": d.cli_selectable,
+                "custom": custom.contains(&d.id),
+            }))
             .collect(),
     )
 }
@@ -1297,6 +1477,7 @@ fn adapter_settings_state(state: State<'_, HostState>) -> Value {
             json!({
                 "pluginsEnabled": s.plugins_enabled,
                 "disabledPlugins": s.disabled_plugins,
+                "cliPath": s.cli_path,
                 "restartPending": pending.contains(id),
             }),
         );
@@ -1308,6 +1489,7 @@ fn adapter_settings_state(state: State<'_, HostState>) -> Value {
                 json!({
                     "pluginsEnabled": false,
                     "disabledPlugins": [],
+                    "cliPath": Value::Null,
                     "restartPending": true,
                 }),
             );
@@ -1355,18 +1537,38 @@ fn set_adapter_disabled_plugins(
     Ok(json!({ "ok": true, "restartPending": restart_pending }))
 }
 
+/// Save (or clear when empty/None) a custom CLI executable path for one
+/// adapter. Persists immediately and restarts the adapter when idle (or
+/// defers restart while responding sessions are active).
+#[tauri::command]
+fn set_adapter_cli_path(
+    app: AppHandle,
+    state: State<'_, HostState>,
+    adapter_id: String,
+    cli_path: Option<String>,
+) -> Result<Value, String> {
+    let mut map = load_adapter_settings();
+    let normalized = cli_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    map.entry(adapter_id.clone()).or_default().cli_path = normalized;
+    save_adapter_settings(&map)?;
+    let restart_pending = state.request_adapter_restart(&app, &adapter_id);
+    Ok(json!({ "ok": true, "restartPending": restart_pending }))
+}
+
 #[tauri::command]
 fn list_custom_agents() -> Value {
     Value::Array(
         load_custom_agents()
             .iter()
-            .map(|c| json!({ "id": c.id.as_str(), "name": c.name.as_str(), "command": c.command.as_str(), "args": &c.args }))
+            .map(|c| json!({ "id": c.id.as_str(), "name": c.name.as_str(), "command": c.command.as_str(), "args": &c.args, "acp": c.acp }))
             .collect(),
     )
 }
 
 #[tauri::command]
-fn add_custom_agent(id: String, name: String, command: String, args: Vec<String>) -> Result<Value, String> {
+fn add_custom_agent(id: String, name: String, command: String, args: Vec<String>, acp: Option<bool>) -> Result<Value, String> {
     let id = id.trim().to_lowercase();
     let valid = !id.is_empty()
         && id.len() <= 40
@@ -1385,20 +1587,36 @@ fn add_custom_agent(id: String, name: String, command: String, args: Vec<String>
         return Err(format!("ID「{id}」は既に使われています"));
     }
     let mut list = load_custom_agents();
-    list.push(CustomAgent { id: id.clone(), name: name.trim().to_string(), command: command.trim().to_string(), args });
+    list.push(CustomAgent { id: id.clone(), name: name.trim().to_string(), command: command.trim().to_string(), args, acp: acp.unwrap_or(false) });
     save_custom_agents(&list)?;
     Ok(json!({ "id": id }))
 }
 
+/// Where each command would be found when an adapter starts it (null when missing).
 #[tauri::command]
-fn remove_custom_agent(id: String) -> Result<(), String> {
+fn find_commands(names: Vec<String>) -> HashMap<String, Option<String>> {
+    let path = adapter::augmented_adapter_path();
+    names
+        .into_iter()
+        .map(|name| {
+            let found = adapter::resolve_adapter_command(&name, &path);
+            let found = found.is_file().then(|| found.to_string_lossy().to_string());
+            (name, found)
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn remove_custom_agent(app: AppHandle, state: State<'_, HostState>, id: String) -> Result<(), String> {
     let mut list = load_custom_agents();
     let before = list.len();
     list.retain(|c| c.id != id);
     if list.len() == before {
         return Err("custom agent not found".to_string());
     }
-    save_custom_agents(&list)
+    save_custom_agents(&list)?;
+    state.request_adapter_restart(&app, &id);
+    Ok(())
 }
 
 /// limits.execConfinement of a describe result; undeclared counts as
@@ -1691,6 +1909,7 @@ async fn session_create(
         if let Ok(wt) = state.try_create_worktree(&session_id, &cwd) {
             effective_cwd = wt;
             created_worktree = true;
+            state.checkpoint_before_turn(&session_id).await;
         }
     }
     let mut params = json!({
@@ -1801,6 +2020,9 @@ async fn session_send(
         )
         .await?;
     let (process, turn_reg) = state.prepare_turn_process(&app, &adapter_id, &session_id)?;
+    if matches!(turn_reg, TurnRegistration::Started(_)) {
+        state.checkpoint_before_turn(&session_id).await;
+    }
     let release_if_started = |reg: TurnRegistration| {
         if let TurnRegistration::Started(token) = reg {
             state.end_turn_for_adapter_session(&app, &adapter_id, &session_id, Some(token));
@@ -2145,7 +2367,7 @@ async fn session_dispose(
     };
     let operation_id = state.op_id();
     let sid = session_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let mut result = tauri::async_runtime::spawn_blocking(move || {
         process.call(
             "session.dispose",
             json!({ "sessionId": sid, "operationId": operation_id }),
@@ -2159,16 +2381,14 @@ async fn session_dispose(
     state.needs_resume.lock().unwrap().remove(&session_id);
     state.persist_sessions();
     // Worktree hygiene: drop the session's worktree only when it holds no
-    // uncommitted changes. A worktree with changes stays tracked so the
+    // uncommitted or unmerged work. A worktree with work stays tracked so the
     // change card can still merge or discard it explicitly. (The cloned
     // info is bound first so no lock guard is held across the await.)
     let wt_info = state.worktrees.lock().unwrap().get(&session_id).cloned();
     if let Some(info) = wt_info {
         let probe = info.clone();
         let clean = tauri::async_runtime::spawn_blocking(move || {
-            run_git_checked(&probe.path, &["status", "--porcelain=v1"])
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(false)
+            worktree_is_disposable(&probe)
         })
         .await
         .unwrap_or(false);
@@ -2177,6 +2397,8 @@ async fn session_dispose(
             let _ = run_git_checked(&info.repo, &["branch", "-D", &info.branch]);
             state.worktrees.lock().unwrap().remove(&session_id);
             state.persist_worktrees();
+        } else if let Ok(Value::Object(fields)) = &mut result {
+            fields.insert("worktreeKept".into(), Value::Bool(true));
         }
     }
     result
@@ -2218,10 +2440,21 @@ async fn pick_folder(initial: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-async fn pick_file() -> Option<String> {
-    rfd::AsyncFileDialog::new()
-        .set_title("ファイルを選ぶ")
-        .pick_file()
+async fn pick_file(initial: Option<String>, title: Option<String>) -> Option<String> {
+    let mut dlg = rfd::AsyncFileDialog::new()
+        .set_title(title.as_deref().unwrap_or("ファイルを選ぶ"));
+    if let Some(raw) = initial.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(&raw);
+        let dir = if p.is_dir() {
+            Some(p)
+        } else {
+            p.parent().filter(|parent| parent.is_dir()).map(PathBuf::from)
+        };
+        if let Some(dir) = dir {
+            dlg = dlg.set_directory(dir);
+        }
+    }
+    dlg.pick_file()
         .await
         .map(|handle| handle.path().to_string_lossy().to_string())
 }
@@ -2325,6 +2558,36 @@ fn set_taskbar_badge(app: AppHandle, active: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the owner can see this window. Windows can leave a minimized window
+/// focused when nothing else takes the foreground, so focus alone is not enough.
+pub(crate) fn in_front(win: &tauri::WebviewWindow) -> bool {
+    win.is_focused().unwrap_or(false) && !win.is_minimized().unwrap_or(false)
+}
+
+/// Desktop notification plus a taskbar/dock attention request, only while the
+/// window is in the background. Returns whether one was shown.
+#[tauri::command]
+fn notify_desktop(app: AppHandle, title: String, body: String) -> Result<bool, String> {
+    use tauri_plugin_notification::NotificationExt;
+    let win = app
+        .get_webview_window("main")
+        .or_else(|| app.webview_windows().values().next().cloned());
+    if let Some(win) = &win {
+        if in_front(win) {
+            return Ok(false);
+        }
+        let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+    let clip = |text: &str, max: usize| text.chars().take(max).collect::<String>();
+    app.notification()
+        .builder()
+        .title(clip(&title, 80))
+        .body(clip(&body, 240))
+        .show()
+        .map_err(|e| format!("notification: {e}"))?;
+    Ok(true)
+}
+
 include!("terminal.rs");
 
 #[cfg(aurqis_mac_underlay)]
@@ -2334,17 +2597,28 @@ mod underlay_macos;
 mod windows_page_title;
 #[cfg(aurqis_win_underlay)]
 pub mod underlay_windows;
+#[cfg(aurqis_win_underlay)]
+mod browser_tools;
+mod issue_trackers;
+mod serve;
+#[cfg(windows)]
+mod dictation;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri_plugin_window_state::StateFlags;
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    serve::begin(&context.config().identifier);
     #[cfg(aurqis_mac_underlay)]
-    let context = {
-        let mut context = context;
-        underlay_macos::defer_main_window(&mut context);
-        context
-    };
+    underlay_macos::defer_main_window(&mut context);
+    // On Linux the server has its own display. A window shown there is not
+    // slowed down the way a hidden one is.
+    if serve::active() && !cfg!(target_os = "linux") {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+            window.skip_taskbar = true;
+        }
+    }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(right_tab_menu::menu).on_menu_event(right_tab_menu::handle);
@@ -2358,7 +2632,8 @@ pub fn run() {
                 let _ = view.run_on_main_thread(underlay_windows::main_page_started);
             }
         });
-    builder
+    // The server has no window position to keep, and restoring one shows the window.
+    let builder = if serve::active() { builder } else { builder
         // Restores the main window's size, position and maximized
         // state across restarts (saved by the plugin on close).
         // Exclude DECORATIONS so persisted `.window-state.json` from
@@ -2369,12 +2644,25 @@ pub fn run() {
                 .with_state_flags(StateFlags::all().difference(StateFlags::DECORATIONS))
                 .build(),
         )
+    };
+    builder
+        .plugin(tauri_plugin_notification::init())
         .manage(HostState::new())
         .manage(peer_host::PeerHostState::new())
         .manage(mcp_server::McpServerState::new())
         .manage(peer_client::PeerClientState::new())
         .manage(updater::UpdaterState::new())
         .setup(|app| {
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                serve::setup(app.handle(), &data_dir);
+            }
+            if let Ok(dir) = app.path().resource_dir() {
+                let _ = RESOURCE_DIR.set(dir);
+            }
+            #[cfg(target_os = "macos")]
+            if serve::active() {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             #[cfg(aurqis_mac_underlay)]
             underlay_macos::create_main_window(app)?;
             #[cfg(desktop)]
@@ -2423,13 +2711,26 @@ pub fn run() {
                 let _ = secrets::remove_legacy_decision_env(&data_dir);
                 let _ = ADAPTER_CREDENTIALS_PATH.set(adapter_creds_path);
                 let _ = ADAPTER_SETTINGS_PATH.set(data_dir.join("adapter-settings.json"));
+                let decision_creds_for_rpc = decision_creds_path.clone();
                 let _ = DECISION_CREDENTIALS_PATH.set(decision_creds_path);
                 let _ = MOBILE_RELAY_SECRET_PATH.set(mobile_relay_secret_path);
                 let _ = AGENT_PACKAGES_DIR.set(data_dir.join("agent-adapters"));
-                peer_host_state.set_rpc_handler(peer_rpc::PeerRpcBackend::new(
-                    state.worktrees.clone(),
-                    data_dir.join("attachments"),
-                ).handler());
+                let app_for_decision_sync = app.handle().clone();
+                peer_host_state.set_rpc_handler(
+                    peer_rpc::PeerRpcBackend::new(
+                        state.worktrees.clone(),
+                        data_dir.join("attachments"),
+                    )
+                    .with_decision_sync(
+                        decision_creds_for_rpc,
+                        Some(std::sync::Arc::new(move |payload| {
+                            let host_state = app_for_decision_sync.state::<HostState>();
+                            host_state.shutdown_decision_adapters(&app_for_decision_sync);
+                            let _ = app_for_decision_sync.emit("decision-creds-synced", payload);
+                        })),
+                    )
+                    .handler(),
+                );
                 peer_host_state.init(
                     peer_host_clients_path,
                     default_project_root(),
@@ -2448,6 +2749,18 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(aurqis_win_underlay)]
             underlay_windows::windows_underlay,
+            #[cfg(aurqis_win_underlay)]
+            browser_tools::browser_pick_element,
+            #[cfg(aurqis_win_underlay)]
+            browser_tools::browser_cancel_pick,
+            #[cfg(aurqis_win_underlay)]
+            browser_tools::browser_capture,
+            #[cfg(windows)]
+            dictation::start_dictation,
+            issue_trackers::tracker_state,
+            issue_trackers::tracker_connect,
+            issue_trackers::tracker_disconnect,
+            issue_trackers::tracker_issues,
             list_adapters,
             adapter_credential_state,
             set_adapter_credentials,
@@ -2455,13 +2768,17 @@ pub fn run() {
             adapter_restart_pending_state,
             set_adapter_plugins_enabled,
             set_adapter_disabled_plugins,
+            set_adapter_cli_path,
             decision_cred_state,
             set_decision_creds,
             set_decision_adapter,
+            sync_decision_to_peer,
+            sync_decision_from_peer,
             mobile_relay_secret_get,
             mobile_relay_secret_ensure,
             list_custom_agents,
             add_custom_agent,
+            find_commands,
             remove_custom_agent,
             adapter_describe,
             session_create,
@@ -2484,6 +2801,9 @@ pub fn run() {
             term_resize,
             term_close,
             worktree_status,
+            worktree_checkpoints,
+            worktree_checkpoint_changes,
+            worktree_restore,
             worktree_diff,
             worktree_merge,
             worktree_discard,
@@ -2515,6 +2835,7 @@ pub fn run() {
             github::github_list_repos,
             github::github_clone_repo,
             github::github_create_pr,
+            github::github_pr_failures,
             github::worktree_create_pr,
             project_files::project_file_list,
             project_files::project_file_read,
@@ -2526,6 +2847,9 @@ pub fn run() {
             read_thread_transcript,
             notify_log,
             set_taskbar_badge,
+            notify_desktop,
+            serve::serve_options,
+            serve::serve_report,
             decision_judge,
             list_decision_adapters,
             open_folder,
@@ -2546,6 +2870,7 @@ pub fn run() {
             peer_host::peer_host_push_chat_messages,
             peer_host::peer_host_push_avatars,
             peer_host::peer_host_send_reply,
+            peer_host::peer_host_notify_devices,
             peer_client::peer_parse_pair_input,
             peer_client::peer_discover_tailnet,
             peer_client::peer_client_pair,

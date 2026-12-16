@@ -3,6 +3,7 @@ use crate::peer_protocol::{
     list_tailnet_peers, local_hostname, now_ms, parse_pair_input, validate_peer_ws_url,
     PeerEventSink, DEFAULT_PEER_PORT,
 };
+use crate::ssh_tunnel::{self, SshTarget};
 use crate::secrets::{
     load_peer_client_tokens, save_peer_client_tokens, PeerClientTokenRecord, PeerClientTokenStore,
 };
@@ -21,6 +22,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 const CONNECT_TIMEOUT_SECS: u64 = 10;
+/// ssh may go through jump hosts before the connection is up.
+const SSH_CONNECT_TIMEOUT_SECS: u64 = 30;
 const AUTH_REPLY_TIMEOUT_SECS: u64 = 10;
 const DISCOVER_PROBE_TIMEOUT_MS: u64 = 700;
 const PING_INTERVAL_SECS: u64 = 20;
@@ -34,6 +37,42 @@ fn peer_socket_config() -> Option<tokio_tungstenite::tungstenite::protocol::WebS
     // limit but accept a single frame containing a full attachment response.
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     Some(config.max_frame_size(Some(32 * 1024 * 1024)))
+}
+
+struct ConnectError {
+    message: String,
+    /// False when the same attempt would fail until the user changes something.
+    retry: bool,
+}
+
+/// Opens the WebSocket of a validated peer URL, through ssh for `ssh://`.
+async fn open_socket(url: &str) -> Result<ClientWsStream, ConnectError> {
+    let timed_out = || ConnectError { message: "接続がタイムアウトしました".into(), retry: true };
+    if !url.starts_with("ssh://") {
+        return tokio::time::timeout(
+            Duration::from_secs(CONNECT_TIMEOUT_SECS),
+            tokio_tungstenite::connect_async_with_config(url, peer_socket_config(), false),
+        )
+        .await
+        .map_err(|_| timed_out())?
+        .map(|(ws, _)| ws)
+        .map_err(|e| ConnectError { message: e.to_string(), retry: true });
+    }
+    let failed = |message| ConnectError { message, retry: true };
+    let target = SshTarget::parse(url).map_err(failed)?;
+    let (stream, log) = ssh_tunnel::open(&target).await.map_err(failed)?;
+    let handshake = tokio_tungstenite::client_async_with_config(
+        "ws://127.0.0.1/ws",
+        MaybeTlsStream::Plain(stream),
+        peer_socket_config(),
+    );
+    let error = match tokio::time::timeout(Duration::from_secs(SSH_CONNECT_TIMEOUT_SECS), handshake).await {
+        Ok(Ok((ws, _))) => return Ok(ws),
+        // Some SSH servers close the channel without a word when nothing listens there.
+        Ok(Err(e)) => failed(format!("SSH の先の AURQIS に接続できませんでした。接続先で AURQIS の共有が有効か確認してください（{e}）")),
+        Err(_) => timed_out(),
+    };
+    Err(log.failure().await.map(|(message, retry)| ConnectError { message, retry }).unwrap_or(error))
 }
 
 enum ClientOutMsg {
@@ -274,13 +313,9 @@ impl PeerClientState {
         }
         let normalized_url = validate_peer_ws_url(url)?;
 
-        let (mut ws, _) = tokio::time::timeout(
-            Duration::from_secs(CONNECT_TIMEOUT_SECS),
-            tokio_tungstenite::connect_async_with_config(&normalized_url, peer_socket_config(), false),
-        )
-        .await
-        .map_err(|_| "ホストへの接続がタイムアウトしました".to_string())?
-        .map_err(|e| format!("ホストへの接続に失敗しました: {e}"))?;
+        let mut ws = open_socket(&normalized_url)
+            .await
+            .map_err(|e| format!("ホストへの接続に失敗しました: {}", e.message))?;
 
         let raw_req = serde_json::to_string(&auth_req).map_err(|e| e.to_string())?;
         ws.send(Message::Text(raw_req.into()))
@@ -584,7 +619,7 @@ impl PeerClientState {
             .map_err(|_| "リモートマシンへの送信に失敗しました".to_string())
     }
 
-    async fn rpc(
+    pub(crate) async fn rpc(
         &self,
         peer_id: &str,
         cmd: &str,
@@ -940,47 +975,20 @@ async fn run_peer_loop(
                 }
                 continue;
             }
-            res = tokio::time::timeout(
-                Duration::from_secs(CONNECT_TIMEOUT_SECS),
-                tokio_tungstenite::connect_async_with_config(&url, peer_socket_config(), false),
-            ) => res,
+            res = open_socket(&url) => res,
         };
 
         let mut ws = match connect_result {
-            Ok(Ok((ws, _))) => ws,
-            Ok(Err(e)) => {
-                if let Some(ev) = update_status_if_current(
-                    &inner,
-                    &peer_id,
-                    gen,
-                    "offline",
-                    Some(format!("接続失敗: {e}")),
-                    None,
-                    None,
-                ) {
+            Ok(ws) => ws,
+            Err(e) => {
+                let status = if e.retry { "offline" } else { "auth-error" };
+                let message = Some(format!("接続失敗: {}", e.message));
+                if let Some(ev) = update_status_if_current(&inner, &peer_id, gen, status, message, None, None) {
                     sink("peer-client-status", ev);
                 } else {
                     return;
                 }
-                let delay = RECONNECT_BACKOFF_SECS[backoff_idx];
-                backoff_idx = (backoff_idx + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
-                if sleep_or_cancel(delay, &mut cancel_rx).await {
-                    return;
-                }
-                continue;
-            }
-            Err(_) => {
-                if let Some(ev) = update_status_if_current(
-                    &inner,
-                    &peer_id,
-                    gen,
-                    "offline",
-                    Some("接続がタイムアウトしました".to_string()),
-                    None,
-                    None,
-                ) {
-                    sink("peer-client-status", ev);
-                } else {
+                if !e.retry {
                     return;
                 }
                 let delay = RECONNECT_BACKOFF_SECS[backoff_idx];
@@ -1372,6 +1380,10 @@ pub fn peer_client_send(
     state.send(&peer_id, frame)
 }
 
+pub(crate) fn is_frontend_blocked_rpc(cmd: &str) -> bool {
+    matches!(cmd, "decision_sync_export" | "decision_sync_import")
+}
+
 #[tauri::command]
 pub async fn peer_client_rpc(
     state: State<'_, PeerClientState>,
@@ -1380,6 +1392,9 @@ pub async fn peer_client_rpc(
     args: Option<Value>,
     timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
+    if is_frontend_blocked_rpc(cmd.as_str()) {
+        return Err("許可されていない RPC コマンドです".into());
+    }
     state
         .rpc(
             &peer_id,
@@ -1775,7 +1790,15 @@ mod tests {
             .is_none());
         local.close(&local_id).unwrap();
         second.disconnect("peer").unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        drop((shell_a, shell_c));
+        // Windows releases a console's working directory shortly after it closes.
+        for attempt in 0.. {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => break,
+                Err(err) if attempt == 50 => panic!("{err}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
     }
 
     #[tokio::test]
@@ -2310,6 +2333,74 @@ mod tests {
         assert_eq!(cached["peer-1"]["frames"]["claude-code"]["scale"], 1.2);
         assert!(cached["peer-1"]["summary"].is_object());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn decision_sync_rpc_roundtrip_and_frontend_guard() {
+        assert!(is_frontend_blocked_rpc("decision_sync_export"));
+        assert!(is_frontend_blocked_rpc("decision_sync_import"));
+        assert!(!is_frontend_blocked_rpc("git_status"));
+
+        let dir = make_temp_dir("decision-sync-rpc");
+        let host_creds_path = dir.join("host-decision.json");
+        let worktrees = Arc::new(Mutex::new(HashMap::new()));
+        let synced_events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let synced_events_cb = synced_events.clone();
+
+        let (host, client, _, _, _) = paired_rpc_host(&dir).await;
+        host.set_rpc_handler(
+            crate::peer_rpc::PeerRpcBackend::new(worktrees, dir.join("attachments"))
+                .with_decision_sync(
+                    host_creds_path.clone(),
+                    Some(Arc::new(move |payload| {
+                        synced_events_cb.lock().unwrap().push(payload);
+                    })),
+                )
+                .handler(),
+        );
+
+        // 1. Push (import) decision credentials to host
+        let import_res = client
+            .rpc(
+                "peer",
+                "decision_sync_import",
+                json!({
+                    "selectedAdapter": "clef-flash",
+                    "credentials": {
+                        "clef-flash": {
+                            "accountId": "acc-999",
+                            "apiKey": "cf-live-secret"
+                        }
+                    },
+                    "fromHostName": "WinPC"
+                }),
+                Some(5000),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_res["ok"], true);
+        assert_eq!(import_res["selectedAdapter"], "clef-flash");
+        assert_eq!(import_res["syncedKeys"], 2);
+        assert_eq!(synced_events.lock().unwrap().len(), 1);
+        assert_eq!(synced_events.lock().unwrap()[0]["fromHostName"], "WinPC");
+
+        // 2. Pull (export) decision credentials back from host
+        let export_res = client
+            .rpc(
+                "peer",
+                "decision_sync_export",
+                json!({ "adapterId": null }),
+                Some(5000),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_res["selectedAdapter"], "clef-flash");
+        assert_eq!(export_res["credentials"]["clef-flash"]["accountId"], "acc-999");
+        assert_eq!(export_res["credentials"]["clef-flash"]["apiKey"], "cf-live-secret");
+
+        client.disconnect("peer").unwrap();
+        host.stop().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

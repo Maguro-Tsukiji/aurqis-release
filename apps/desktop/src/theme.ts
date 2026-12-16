@@ -1,4 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
+import { BUNDLED_THEMES, type BundledTheme } from "./bundled-themes.ts";
 
 export interface CustomThemeColors {
   bg: string;
@@ -21,13 +22,19 @@ export interface SavedCustomTheme {
   id: string;
   name: string;
   colors: CustomThemeColors;
+  css?: string;
 }
 
 export interface ThemeStateLike {
   theme: string;
   customTheme?: CustomThemeColors;
+  customCss?: string;
+  customCssOff?: boolean;
   customThemes?: SavedCustomTheme[];
 }
+
+export const MAX_THEME_CSS_LENGTH = 100_000;
+const THEME_STYLE_ID = "aurqis-theme-css";
 
 export const THEMES: { id: string; label: string }[] = [
   { id: "dark", label: "ダーク" },
@@ -369,7 +376,24 @@ export function findSavedTheme(
   return (ui.customThemes ?? []).find((t) => t.id === id) ?? null;
 }
 
+export function findBundledTheme(themeId: string): BundledTheme | null {
+  if (!themeId.startsWith("bundled:")) return null;
+  const id = themeId.slice(8);
+  return BUNDLED_THEMES.find((t) => t.id === id) ?? null;
+}
+
+/** Bundled themes are read-only, so editing one first copies it into a saved
+ *  theme. Going through "custom" instead would overwrite the user's draft. */
+export function copyBundledTheme<T extends ThemeStateLike>(ui: T, id: string, name: string): T {
+  const bundled = findBundledTheme(ui.theme);
+  if (!bundled) return ui;
+  const copy = { id, name, colors: { ...bundled.colors }, css: bundled.css };
+  return { ...ui, theme: `saved:${id}`, customThemes: [...(ui.customThemes ?? []), copy] };
+}
+
 export function resolveThemeColors(ui: ThemeStateLike): CustomThemeColors {
+  const bundled = findBundledTheme(ui.theme);
+  if (bundled) return bundled.colors;
   if (isSavedThemeId(ui.theme)) {
     const saved = findSavedTheme(ui);
     if (saved) return sanitizeThemeColors(saved.colors);
@@ -424,11 +448,69 @@ const ALL_CUSTOM_CSS_PROPS = [
   "--term-line",
 ];
 
+/** CSS belonging to the active theme. Built-in presets carry none, so while one
+ *  is selected this is empty; the editor shows the "custom" draft instead. */
+export function themeCssSource(ui: ThemeStateLike): string {
+  const bundled = findBundledTheme(ui.theme);
+  if (bundled) return bundled.css;
+  if (isSavedThemeId(ui.theme)) return findSavedTheme(ui)?.css ?? "";
+  return ui.theme === "custom" ? (ui.customCss ?? "") : "";
+}
+
+function decodeCssEscapes(css: string): string {
+  return css.replace(
+    /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\r\n\f])|([\s\S]))/gi,
+    (_match, hex?: string, newline?: string, char?: string) => {
+      if (hex) {
+        const code = parseInt(hex, 16);
+        return code === 0 || code > 0x10ffff ? "�" : String.fromCodePoint(code);
+      }
+      return newline ? "" : (char ?? "");
+    },
+  );
+}
+
+/** Themes can be imported from other people, and CSS that loads a remote URL can
+ *  leak what is on screen (attribute selectors on inputs). Only inline `data:`
+ *  and `#fragment` URLs are accepted. The check reads the whole text, comments
+ *  included, so no tokenizing trick can hide a construct from it. */
+export function findBlockedThemeCss(css: string): "@import" | "url" | "image-set" | "too_long" | null {
+  if (css.length > MAX_THEME_CSS_LENGTH) return "too_long";
+  const text = decodeCssEscapes(css);
+  if (/@import/i.test(text)) return "@import";
+  if (/image-set\(/i.test(text)) return "image-set";
+  if (/url\((?![ \t\r\n\f]*["']?[ \t\r\n\f]*(?:data:|#))/i.test(text)) return "url";
+  return null;
+}
+
+/** The CSS that should actually be injected. */
+export function resolveThemeCss(ui: ThemeStateLike): string {
+  if (ui.customCssOff) return "";
+  const css = themeCssSource(ui);
+  return findBlockedThemeCss(css) ? "" : css;
+}
+
+function applyThemeCss(css: string): void {
+  let el = document.getElementById(THEME_STYLE_ID);
+  if (!css) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("style");
+    el.id = THEME_STYLE_ID;
+  }
+  if (el.textContent !== css) el.textContent = css;
+  // Last in <head>, so it wins over app styles of equal specificity.
+  if (document.head.lastElementChild !== el) document.head.appendChild(el);
+}
+
 export function applyThemeToDocument(ui: ThemeStateLike): void {
   if (typeof document === "undefined") return;
+  applyThemeCss(resolveThemeCss(ui));
   const root = document.documentElement;
   const saved = findSavedTheme(ui);
-  const useCustom = ui.theme === "custom" || Boolean(saved);
+  const useCustom = ui.theme === "custom" || Boolean(saved) || Boolean(findBundledTheme(ui.theme));
   if (!useCustom) {
     const presetId = ui.theme in THEME_PRESETS ? ui.theme : "dark";
     root.dataset.theme = presetId;
@@ -469,12 +551,13 @@ export function themeStyleVars(colors: CustomThemeColors): Record<string, string
   };
 }
 
-export function serializeCustomThemeExport(name: string, colors: CustomThemeColors): string {
+export function serializeCustomThemeExport(name: string, colors: CustomThemeColors, css = ""): string {
   return JSON.stringify(
     {
       version: 1,
       name: name.trim() || "Custom",
       colors: sanitizeThemeColors(colors),
+      css,
     },
     null,
     2,
@@ -483,7 +566,9 @@ export function serializeCustomThemeExport(name: string, colors: CustomThemeColo
 
 export function parseCustomThemeImport(
   raw: string,
-): { ok: true; name?: string; colors: CustomThemeColors } | { ok: false; error: "invalid_json" | "no_colors" } {
+):
+  | { ok: true; name?: string; colors: CustomThemeColors; css?: string }
+  | { ok: false; error: "invalid_json" | "no_colors" | "blocked_css" } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -505,5 +590,8 @@ export function parseCustomThemeImport(
     return { ok: false, error: "no_colors" };
   }
   const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : undefined;
-  return { ok: true, name, colors: sanitizeThemeColors(source, THEME_PRESETS.dark) };
+  // Absent in color-only exports: leave the current CSS alone in that case.
+  const css = typeof rec.css === "string" ? rec.css : undefined;
+  if (css !== undefined && findBlockedThemeCss(css)) return { ok: false, error: "blocked_css" };
+  return { ok: true, name, colors: sanitizeThemeColors(source, THEME_PRESETS.dark), css };
 }

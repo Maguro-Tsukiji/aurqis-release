@@ -45,6 +45,19 @@ body.browser-underlay-active .workspace-stage > .resizer.v:not(:hover) {
   padding: 0 4px;
 }
 
+.browser-address button.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.browser-pick-hint {
+  padding: 5px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 12px;
+}
+
 .browser-address button:disabled {
   opacity: .45;
   cursor: default;

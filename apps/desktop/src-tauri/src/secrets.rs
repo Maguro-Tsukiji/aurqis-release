@@ -261,6 +261,118 @@ pub(crate) fn update_selected_decision_adapter(
     Ok((selected, true))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionSyncSummary {
+    pub(crate) selected_adapter: String,
+    pub(crate) synced_adapters: Vec<String>,
+    pub(crate) synced_keys: usize,
+}
+
+/// Build the Rust-to-Rust Tailnet peer sync payload for decision adapters.
+/// Never returned to the frontend WebView; only transmitted between authenticated
+/// paired AURQIS Rust hosts over Tailnet.
+pub(crate) fn export_decision_sync_payload(
+    store: &DecisionCredStore,
+    adapter_id: Option<&str>,
+) -> Value {
+    let filter = adapter_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut creds_obj = Map::new();
+    for (aid, map) in &store.credentials {
+        if let Some(target) = filter {
+            if aid != target {
+                continue;
+            }
+        }
+        let mut clean_map = Map::new();
+        for (k, v) in map {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                clean_map.insert(key.to_string(), Value::String(val.to_string()));
+            }
+        }
+        if !clean_map.is_empty() {
+            creds_obj.insert(aid.clone(), Value::Object(clean_map));
+        }
+    }
+    let selected = match filter {
+        Some(target) => {
+            if store.selected_adapter == target {
+                Some(store.selected_adapter.clone())
+            } else {
+                None
+            }
+        }
+        None => Some(store.selected_adapter.clone()),
+    };
+    let mut payload = Map::new();
+    if let Some(sel) = selected {
+        payload.insert("selectedAdapter".to_string(), Value::String(sel));
+    }
+    payload.insert("credentials".to_string(), Value::Object(creds_obj));
+    Value::Object(payload)
+}
+
+/// Merge incoming peer-synced decision adapter credentials and selection into
+/// the local store atomically. Non-empty keys overwrite matching keys while
+/// preserving unrelated adapters; empty values are ignored during sync so a
+/// partial sync never wipes existing local secrets.
+pub(crate) fn merge_decision_cred_store(
+    path: &Path,
+    incoming_selected: Option<&str>,
+    incoming_creds: &HashMap<String, HashMap<String, String>>,
+) -> Result<DecisionSyncSummary, String> {
+    let mut store = load_decision_cred_store(path);
+    let mut changed = false;
+    let mut synced_adapters: Vec<String> = Vec::new();
+    let mut synced_keys: usize = 0;
+
+    for (raw_aid, map) in incoming_creds {
+        let aid = raw_aid.trim();
+        if aid.is_empty() {
+            continue;
+        }
+        let mut adapter_keys = 0usize;
+        let entry = store.credentials.entry(aid.to_string()).or_default();
+        for (k, v) in map {
+            let key = k.trim();
+            let val = v.trim();
+            if key.is_empty() || val.is_empty() {
+                continue;
+            }
+            if entry.get(key).map(String::as_str) != Some(val) {
+                changed = true;
+            }
+            entry.insert(key.to_string(), val.to_string());
+            adapter_keys += 1;
+            synced_keys += 1;
+        }
+        if adapter_keys > 0 {
+            synced_adapters.push(aid.to_string());
+        } else if entry.is_empty() {
+            store.credentials.remove(aid);
+        }
+    }
+    synced_adapters.sort();
+
+    if let Some(raw_sel) = incoming_selected {
+        let sel = raw_sel.trim();
+        if !sel.is_empty() && store.selected_adapter != sel {
+            store.selected_adapter = sel.to_string();
+            changed = true;
+        }
+    }
+
+    if changed {
+        save_decision_cred_store(path, &store)?;
+    }
+    Ok(DecisionSyncSummary {
+        selected_adapter: store.selected_adapter,
+        synced_adapters,
+        synced_keys,
+    })
+}
+
 /// Build the frontend-safe credential state JSON:
 /// ```json
 /// {
@@ -434,6 +546,8 @@ pub(crate) struct PeerHostClientRecord {
     pub(crate) token_hash: String,
     pub(crate) paired_at: u64,
     pub(crate) last_seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) push: Option<crate::push::PushTarget>,
 }
 
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -813,6 +927,70 @@ mod tests {
         assert_eq!(sel, "clef-flash");
         assert!(changed);
         assert_eq!(load_decision_cred_store(&store_path).selected_adapter, "clef-flash");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decision_sync_export_and_merge_roundtrip() {
+        let dir = make_temp_dir("decision-sync");
+        let src_path = dir.join("src-decision.json");
+        let dst_path = dir.join("dst-decision.json");
+
+        update_decision_creds(
+            &src_path,
+            "clef-flash",
+            HashMap::from([
+                ("accountId".to_string(), "acc-123".to_string()),
+                ("apiKey".to_string(), "cf-secret-token".to_string()),
+            ]),
+        )
+        .unwrap();
+        update_decision_creds(
+            &src_path,
+            "jev",
+            HashMap::from([("apiKey".to_string(), "jev-secret-key".to_string())]),
+        )
+        .unwrap();
+        update_selected_decision_adapter(&src_path, "clef-flash").unwrap();
+
+        // Pre-populate unrelated local adapter on dst to verify merge preserves it
+        update_decision_creds(
+            &dst_path,
+            "custom-local",
+            HashMap::from([("apiKey".to_string(), "local-keep".to_string())]),
+        )
+        .unwrap();
+
+        let src_store = load_decision_cred_store(&src_path);
+        let full_payload = export_decision_sync_payload(&src_store, None);
+        assert_eq!(full_payload["selectedAdapter"], "clef-flash");
+        assert_eq!(full_payload["credentials"]["clef-flash"]["accountId"], "acc-123");
+        assert_eq!(full_payload["credentials"]["clef-flash"]["apiKey"], "cf-secret-token");
+        assert_eq!(full_payload["credentials"]["jev"]["apiKey"], "jev-secret-key");
+
+        let single_payload = export_decision_sync_payload(&src_store, Some("jev"));
+        assert!(single_payload.get("selectedAdapter").is_none());
+        assert!(single_payload["credentials"].get("clef-flash").is_none());
+        assert_eq!(single_payload["credentials"]["jev"]["apiKey"], "jev-secret-key");
+
+        let incoming: HashMap<String, HashMap<String, String>> =
+            serde_json::from_value(full_payload["credentials"].clone()).unwrap();
+        let summary = merge_decision_cred_store(
+            &dst_path,
+            full_payload["selectedAdapter"].as_str(),
+            &incoming,
+        )
+        .unwrap();
+        assert_eq!(summary.selected_adapter, "clef-flash");
+        assert_eq!(summary.synced_adapters, vec!["clef-flash", "jev"]);
+        assert_eq!(summary.synced_keys, 3);
+
+        let dst_store = load_decision_cred_store(&dst_path);
+        assert_eq!(dst_store.selected_adapter, "clef-flash");
+        assert_eq!(dst_store.credentials["clef-flash"]["apiKey"], "cf-secret-token");
+        assert_eq!(dst_store.credentials["jev"]["apiKey"], "jev-secret-key");
+        assert_eq!(dst_store.credentials["custom-local"]["apiKey"], "local-keep");
 
         let _ = fs::remove_dir_all(&dir);
     }

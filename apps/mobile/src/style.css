@@ -126,7 +126,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .approval-files { margin: 2px 0 10px; font-size: 12px; color: var(--dim); }
 .diff-add { color: var(--ok); }
 .diff-del { color: var(--danger); }
-.approval-btns { display: flex; gap: 8px; }
+.approval-btns { display: flex; gap: 8px; margin-top: 10px; }
 .btn-allow { flex: 1; background: var(--ok); color: #fff; border-radius: 9px; padding: 9px; font-weight: 700; }
 .btn-deny { flex: 1; background: none; border: 1px solid var(--danger); color: var(--danger); border-radius: 9px; padding: 9px; font-weight: 700; }
 .approval-decided { margin: 4px 0 0; font-weight: 700; font-size: 13px; }
@@ -286,6 +286,12 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   .app.narrow { max-width: 560px; }
 }
 
+/* Narrow screens: the thread title gets its own row, status and actions go below it. */
+@media (max-width: 599px) {
+  .thread-topbar { flex-wrap: wrap; row-gap: 8px; }
+  .thread-topbar .topbar-title { flex: 1 1 calc(100% - 40px); }
+}
+
 /* Two-pane layout for wide screens (tablets, Mac web app). */
 @media (min-width: 1024px) {
   .app { max-width: none; }
@@ -299,7 +305,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 }
 
 /* Thread view: jump-to-latest + participants (0.7.0) */
-.jump-latest { position: fixed; right: 14px; bottom: 92px; z-index: 6; background: var(--accent); color: #fff; border-radius: 999px; padding: 8px 14px; font-size: 13px; font-weight: 700; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.jump-latest { position: absolute; right: 14px; bottom: calc(100% + 10px); z-index: 6; background: var(--accent); color: #fff; border-radius: 999px; padding: 8px 14px; font-size: 13px; font-weight: 700; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 .head-btn { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12px; color: var(--text); background: var(--panel2); }
 .head-btn.warn { color: #e5484d; border-color: #e5484d; }
 .sheet-actions { display: flex; gap: 8px; margin-top: 6px; }
@@ -375,7 +381,6 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .host-pill small { color: var(--dim); font-size: 11px; }
 
 .topbar-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.topbar-title-row strong { font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .offline-banner { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
 .banner-btn { background: rgba(255,255,255,.18); color: inherit; border: 1px solid currentColor; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; font-weight: 600; }
 

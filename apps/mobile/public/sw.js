@@ -1,7 +1,7 @@
 // AURQIS mobile service worker: network-first so a fresh deploy
 // always wins; the cache keeps the shell runnable even when all
 // desktops or the shell origin are temporarily offline.
-const CACHE = "aurqis2-mobile-v3";
+const CACHE = "aurqis2-mobile-v4";
 const SHELL_URLS = [
   "./",
   "./index.html",
@@ -50,6 +50,36 @@ self.addEventListener("activate", (e) => {
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener("push", (e) => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch { /* shown without details */ }
+  // Every push must show something, or the browser withdraws the permission.
+  e.waitUntil(self.registration.showNotification(data.title || "AURQIS", {
+    body: data.body || "",
+    icon: "./icon-192.png",
+    // A newer notice replaces the older one of the same thread.
+    tag: data.chatId ? `${data.hostId}:${data.chatId}` : "aurqis",
+    renotify: true,
+    data: { hostId: data.hostId, chatId: data.chatId },
+  }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const { hostId, chatId } = e.notification.data || {};
+  e.waitUntil((async () => {
+    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const page = pages[0];
+    if (page) {
+      await page.focus();
+      if (chatId) page.postMessage({ type: "open-chat", hostId, chatId });
+      return;
+    }
+    const hash = chatId ? `#open=${encodeURIComponent(hostId)}&chat=${encodeURIComponent(chatId)}` : "";
+    await self.clients.openWindow(`./${hash}`);
+  })());
 });
 
 self.addEventListener("fetch", (e) => {

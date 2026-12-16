@@ -51,6 +51,30 @@ AI エージェント・オーケストレータ。各コーディングエー�
   - **Windows**: Visual Studio C++ Build Tools（MSVC）および WebView2 Runtime
   - **Linux (Ubuntu/Debian)**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `build-essential`, `libxdo-dev`, `libssl-dev`
 
+## 画面のないサーバーで動かす
+
+サーバーに AURQIS を入れ、そこで各エージェントの CLI にサインインしてから起動します。
+
+```sh
+aurqis2 serve                  # SSH からだけつながる（既定）
+aurqis2 serve --bind tailnet   # tailnet 内のマシンやスマホからもつながる
+aurqis2 pair                   # 動作中のサーバーの接続コードを新しく発行する
+```
+
+表示された接続先とコードを、手元の AURQIS の **設定 ＞ 共有とリモート** に入力します。Linux では Xvfb（`sudo apt install xvfb`）、Node.js、Python 3 が必要ですが、デスクトップ環境は要りません。通常のアプリとデータを共有するため、同時に動かせるのはどちらか一方だけです。
+
+systemd で常駐させるには、次の内容を `~/.config/systemd/user/aurqis.service` に保存し、`systemctl --user enable --now aurqis` と `sudo loginctl enable-linger $USER` を実行します。
+
+```ini
+[Service]
+ExecStart=/usr/bin/aurqis2 serve
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
 ## 開発
 
 ```sh

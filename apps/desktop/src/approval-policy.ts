@@ -1,3 +1,4 @@
+import { t } from "./i18n.ts";
 export type ApprovalPolicyMode = "ask" | "auto-files" | "auto-all";
 
 export interface ApprovalHostToolRef {
@@ -86,9 +87,9 @@ export function evaluateApprovalPolicy(
 }
 
 export function autoApproveReasonLabel(reason: AutoApproveReason): string {
-  if (reason === "auto-all") return "ポリシー「すべて自動」";
-  if (reason === "auto-files") return "ポリシー「ファイル変更は自動」";
-  return "「承認なしで実行（exec=allow）」";
+  if (reason === "auto-all") return t("ポリシー「すべて自動」");
+  if (reason === "auto-files") return t("ポリシー「ファイル変更は自動」");
+  return t("「承認なしで実行（exec=allow）」");
 }
 
 export function resolveTurnSendOverrides(opts: {

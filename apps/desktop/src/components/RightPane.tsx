@@ -5,7 +5,10 @@ import { BrowserPane } from "./BrowserPane";
 import type { OpenProjectFile } from "../project-files";
 import { ReviewPatchDetail, type ReviewDestination } from "./ReviewDiff";
 import type { GitText } from "../hooks/useGitDiff";
-import { t, currentLang } from "../i18n";
+import { t, currentLang, tf, dateLocale } from "../i18n";
+import { forgeText, pullRef } from "../forge";
+import type { TrackerIssue } from "../issue-trackers";
+import { IssueTrackerPane } from "./IssueTrackerPane";
 import { openContextMenu, type ContextMenuItem } from "../context-menu";
 import { cacheHitRate, EMPTY_USAGE, groupUsage, type UsageTotal } from "../usage";
 import { summarizeContextEfficiency } from "../context-efficiency";
@@ -91,7 +94,6 @@ export interface RightPaneProps {
   onAddDecisionLog: (chatId: string, text: string) => void;
   onEditDecisionLog: (chatId: string, index: number, text: string) => void;
   onRemoveDecisionLog: (chatId: string, index: number) => void;
-  onUpdateThreadSummary: (chatId: string, text: string) => void;
   onResetRemoteSessions?: (peerId: string, chatId: string, agentIds: readonly string[]) => void;
   onAddRemoteDecisionLog?: (peerId: string, chatId: string, text: string) => void;
   onEditRemoteDecisionLog?: (peerId: string, chatId: string, index: number, text: string) => void;
@@ -117,7 +119,7 @@ export interface RightPaneProps {
   ghOverviewError?: string;
   currentGhData: GitHubOverview | null;
   currentGhNotice: { ok: boolean; text: string; url?: string } | null;
-  ghBusyAction: "fetch" | "pull" | "push" | "pr" | null;
+  ghBusyAction: "fetch" | "pull" | "push" | "pr" | "ci" | null;
   ghPrOpen: boolean;
   setGhPrOpen: React.Dispatch<React.SetStateAction<boolean>>;
   ghPrTitle: string;
@@ -143,7 +145,9 @@ export interface RightPaneProps {
   runGitSync: (action: "fetch" | "pull" | "push") => Promise<void>;
   submitGhPr: () => Promise<void>;
   requestPrReview: (pr: GitHubPr) => void;
+  requestCiFix: (pr: GitHubPr) => Promise<void>;
   createThreadFromIssue: (issue: GitHubIssue) => void;
+  createThreadFromTracker: (issue: TrackerIssue) => void;
   insertIntoComposer: (snippet: string) => void;
   restoreFromTranscript: (chat: ChatThread) => Promise<number>;
   winLabel: (k: string) => string;
@@ -183,7 +187,6 @@ export function RightPane({
   onAddDecisionLog,
   onEditDecisionLog,
   onRemoveDecisionLog,
-  onUpdateThreadSummary,
   onResetRemoteSessions,
   onAddRemoteDecisionLog,
   onEditRemoteDecisionLog,
@@ -235,7 +238,9 @@ export function RightPane({
   runGitSync,
   submitGhPr,
   requestPrReview,
+  requestCiFix,
   createThreadFromIssue,
+  createThreadFromTracker,
   insertIntoComposer,
   restoreFromTranscript,
   winLabel,
@@ -251,6 +256,8 @@ export function RightPane({
   agentStatus,
   partModelEffort,
 }: RightPaneProps) {
+  const isGitLab = currentGhData?.forge === "gitlab";
+  const ft = (text: string) => forgeText(text, isGitLab);
         const pointer = React.useRef<{tab: RightTabKind; startX: number; dragged: boolean} | null>(null);
         const suppressClick = React.useRef(false);
         const selectedTabRef = React.useRef<HTMLDivElement>(null);
@@ -258,14 +265,10 @@ export function RightPane({
         const [decisionDraft, setDecisionDraft] = React.useState("");
         const [editingDecisionIdx, setEditingDecisionIdx] = React.useState<number | null>(null);
         const [editingDecisionText, setEditingDecisionText] = React.useState("");
-        const [editingSummary, setEditingSummary] = React.useState(false);
-        const [summaryDraft, setSummaryDraft] = React.useState("");
         React.useEffect(() => {
           setDecisionDraft("");
           setEditingDecisionIdx(null);
           setEditingDecisionText("");
-          setEditingSummary(false);
-          setSummaryDraft("");
         }, [activeChat?.id, activeRemotePeer?.id, activeRemoteChat?.id]);
         function pageUrl(id: string) {
           const live = livePages[id];
@@ -546,7 +549,7 @@ export function RightPane({
                 const isActive = activeRightTab === kind;
                 const count = tabCount(kind);
                 const id = browserTabIdOf(kind);
-                const label = rightTabLabel(kind, ui.browserTabs, ui);
+                const label = kind === "github" ? ft(rightTabLabel(kind)) : rightTabLabel(kind, ui.browserTabs, ui);
                 const pinned = ui.pinnedRightTabs?.includes(kind);
                 const file = kind.startsWith("file:") ? ui.fileTabs?.[kind.slice(5)] : undefined;
                 return (
@@ -661,9 +664,9 @@ export function RightPane({
                 onPageUrlChange={(requested, url) => reportPage(tab.id, requested, url)}
                 attachScreenshot={attachScreenshot}
                 active={ui.rightOpen && activeRightTab === kind}
-                insertUrl={activeChat || activeRemoteChat ? url => {
+                insertText={activeChat || activeRemoteChat ? text => {
                   if (ui.rightExpanded) setUi(prev => ({ ...prev, rightExpanded: false }));
-                  insertIntoComposer(url);
+                  insertIntoComposer(text);
                 } : undefined}
                 onNavigate={(url) => navigateBrowserTab(tab.id, url)}
                 onTitleChange={(expectedUrl, title) => setBrowserTabTitle(tab.id, expectedUrl, title)}
@@ -692,7 +695,7 @@ export function RightPane({
               {isRemoteActive && activeRemotePeer ? (
                 <>
                   {remoteBusyTaskEntries.length === 0 && remoteRunsList.length === 0 && (
-                    <p className="dim">実行中のタスクはありません。リモートエージェントが応答・作業している間、ここに表示されます。</p>
+                    <p className="dim">{t("実行中のタスクはありません。リモートエージェントが応答・作業している間、ここに表示されます。")}</p>
                   )}
                   {remoteBusyTaskEntries.map(({ c, a }) => (
                     <div
@@ -711,9 +714,9 @@ export function RightPane({
                         <AgentAvatar id={a} label={remoteAgentName(a)} avatars={resolveRemoteAvatars(adapterIcons, activeRemoteRuntime?.avatars, activeRemoteRuntime?.summary?.agents)} frames={activeRemoteRuntime?.avatarFrames ?? {}} />
                         <strong>{remoteAgentName(a)}</strong>
                         <span className="dot busy" />
-                        <span className="dim small">応答中</span>
+                        <span className="dim small">{t("応答中")}</span>
                       </div>
-                      <div className="run-req">スレッド：<button className="linklike" onClick={() => activateRemoteChat(activeRemotePeer.id, c.id)}>{c.title}</button></div>
+                      <div className="run-req">{t("スレッド：")}<button className="linklike" onClick={() => activateRemoteChat(activeRemotePeer.id, c.id)}>{c.title}</button></div>
                     </div>
                   ))}
                   {remoteRunsList.sort((a, b) => b.createdAt - a.createdAt).map((r) => (
@@ -734,27 +737,27 @@ export function RightPane({
                       }}
                     >
                       <div className="run-head">
-                        <strong>{activeRemoteRuntime?.summary?.chats.find((c) => c.id === r.chatId)?.title ?? "スレッド"}</strong>
+                        <strong>{activeRemoteRuntime?.summary?.chats.find((c) => c.id === r.chatId)?.title ?? t("スレッド")}</strong>
                         <span className="dim small">{
-                          r.phase === "triage" ? "進め方を判断中" :
-                          r.phase === "propose" ? "提案フェーズ" :
-                          r.phase === "deliberate" ? "合議フェーズ" :
-                          r.phase === "synthesize" ? "方針を集約中" :
-                          r.phase === "policy" ? "方針の承認待ち" :
-                          r.phase === "executing" ? "実行中" : "完了"
+                          r.phase === "triage" ? t("進め方を判断中") :
+                          r.phase === "propose" ? t("提案フェーズ") :
+                          r.phase === "deliberate" ? t("合議フェーズ") :
+                          r.phase === "synthesize" ? t("方針を集約中") :
+                          r.phase === "policy" ? t("方針の承認待ち") :
+                          r.phase === "executing" ? t("実行中") : t("完了")
                         }</span>
                       </div>
                       <div className="run-req">{r.request}</div>
                       {r.tasks.map((rtask, i) => (
                         <div key={i} className="run-task">
                           <div className="run-task-head">
-                            <span className={`task-chip ${rtask.status}`}>{rtask.status === "done" ? "✔ 完了" : rtask.status === "failed" ? "✘ 失敗" : rtask.status === "running" ? "実行中" : "待ち"}</span>
+                            <span className={`task-chip ${rtask.status}`}>{rtask.status === "done" ? t("✔ 完了") : rtask.status === "failed" ? t("✘ 失敗") : rtask.status === "running" ? t("実行中") : t("待ち")}</span>
                             <span className="run-task-title">{rtask.title}</span>
                             <span className="dim small">{remoteAgentName(rtask.agentId)}</span>
                           </div>
                           {rtask.log.length > 0 && (
                             <details className="run-log">
-                              <summary>活動ログ（{rtask.log.length}）</summary>
+                              <summary>{tf("活動ログ（{n}）", { n: rtask.log.length })}</summary>
                               <pre>{rtask.log.join("\n")}</pre>
                             </details>
                           )}
@@ -766,7 +769,7 @@ export function RightPane({
               ) : (
                 <>
               {busyTaskEntries.length === 0 && Object.values(ui.runs ?? {}).length === 0 && (
-                <p className="dim">実行中のタスクはありません。エージェントが応答・作業している間、ここに表示されます。</p>
+                <p className="dim">{t("実行中のタスクはありません。エージェントが応答・作業している間、ここに表示されます。")}</p>
               )}
               {busyTaskEntries.map(({ c, a }) => {
                 let last: typeof ui.messages[number] | undefined;
@@ -797,9 +800,9 @@ export function RightPane({
                       <AgentAvatar id={a} label={agentName(a)} avatars={displayAvatars} frames={avatarFrames} />
                       <strong>{agentName(a)}</strong>
                       <span className="dot busy" />
-                      <span className="dim small">応答中</span>
+                      <span className="dim small">{t("応答中")}</span>
                     </div>
-                    <div className="run-req">スレッド：<button className="linklike" onClick={() => activateChat(c.id)}>{c.title}</button></div>
+                    <div className="run-req">{t("スレッド：")}<button className="linklike" onClick={() => activateChat(c.id)}>{c.title}</button></div>
                     {last && <div className="dim small">{last.kind === "activity" ? `$ ${last.text}` : last.text.slice(0, 100)}</div>}
                   </div>
                 );
@@ -822,28 +825,28 @@ export function RightPane({
                   }}
                 >
                   <div className="run-head">
-                    <strong>{ui.chats.find((c) => c.id === r.chatId)?.title ?? "スレッド"}</strong>
+                    <strong>{ui.chats.find((c) => c.id === r.chatId)?.title ?? t("スレッド")}</strong>
                     <span className="dim small">{
-                      r.phase === "triage" ? "進め方を判断中" :
-                      r.phase === "propose" ? "提案フェーズ" :
-                      r.phase === "deliberate" ? "合議フェーズ" :
-                      r.phase === "synthesize" ? "方針を集約中" :
-                      r.phase === "policy" ? "方針の承認待ち" :
-                      r.phase === "executing" ? "実行中" : "完了"
+                      r.phase === "triage" ? t("進め方を判断中") :
+                      r.phase === "propose" ? t("提案フェーズ") :
+                      r.phase === "deliberate" ? t("合議フェーズ") :
+                      r.phase === "synthesize" ? t("方針を集約中") :
+                      r.phase === "policy" ? t("方針の承認待ち") :
+                      r.phase === "executing" ? t("実行中") : t("完了")
                     }</span>
                   </div>
                   <div className="run-req">{r.request}</div>
-                  {r.tasks.map((t, i) => (
+                  {r.tasks.map((task, i) => (
                     <div key={i} className="run-task">
                       <div className="run-task-head">
-                        <span className={`task-chip ${t.status}`}>{t.status === "done" ? "✔ 完了" : t.status === "failed" ? "✘ 失敗" : t.status === "running" ? "実行中" : "待ち"}</span>
-                        <span className="run-task-title">{t.title}</span>
-                        <span className="dim small">{agentName(t.agentId)}</span>
+                        <span className={`task-chip ${task.status}`}>{task.status === "done" ? t("✔ 完了") : task.status === "failed" ? t("✘ 失敗") : task.status === "running" ? t("実行中") : t("待ち")}</span>
+                        <span className="run-task-title">{task.title}</span>
+                        <span className="dim small">{agentName(task.agentId)}</span>
                       </div>
-                      {t.log.length > 0 && (
+                      {task.log.length > 0 && (
                         <details className="run-log">
-                          <summary>活動ログ（{t.log.length}）</summary>
-                          <pre>{t.log.join("\n")}</pre>
+                          <summary>{tf("活動ログ（{n}）", { n: task.log.length })}</summary>
+                          <pre>{task.log.join("\n")}</pre>
                         </details>
                       )}
                     </div>
@@ -1113,7 +1116,7 @@ export function RightPane({
             <div className="gh-pane">
               {isRemoteActive && <div className="diff-status-bar">🌐 {activeRemotePeer?.label}</div>}
               {isRemoteActive && activeRemoteRuntime?.status !== "online" ? (
-                <div className="gh-empty dim small">{t("リモートマシンがオフラインのため GitHub 情報を取得できません")}</div>
+                <div className="gh-empty dim small">{ft(t("リモートマシンがオフラインのため GitHub 情報を取得できません"))}</div>
               ) : !ghTargetCwd ? (
                 <div className="gh-empty dim small">{t("プロジェクトまたはスレッドを選択してください")}</div>
               ) : ghLoading && !currentGhData ? (
@@ -1128,17 +1131,17 @@ export function RightPane({
                       ...(!isRemoteActive ? [{ id: "gh-open-folder", label: `📁 ${t("フォルダを開く")}`, onSelect: () => openFolderWithToast(ghTargetCwd) }] : []),
                       { id: "gh-copy-path", label: t("パスをコピー"), onSelect: () => copyTextWithToast(ghTargetCwd, t("パスをコピーしました")) },
                       { type: "separator" },
-                      { id: "gh-refresh", label: t("GitHub情報を更新"), disabled: ghLoading, onSelect: () => { void refreshGitHub(); } },
+                      { id: "gh-refresh", label: ft(t("GitHub情報を更新")), disabled: ghLoading, onSelect: () => { void refreshGitHub(); } },
                     ]);
                   }}
                 >
                   <div className="gh-card-head">
-                    <span className="gh-repo-slug dim">{ghOverviewError ? t("GitHub 情報を取得できません") : t("Gitリポジトリではありません")}</span>
+                    <span className="gh-repo-slug dim">{ghOverviewError ? ft(t("GitHub 情報を取得できません")) : t("Gitリポジトリではありません")}</span>
                     <button
                       type="button"
                       className="gh-icon-btn"
-                      title={t("GitHub情報を更新")}
-                      aria-label={t("GitHub情報を更新")}
+                      title={ft(t("GitHub情報を更新"))}
+                      aria-label={ft(t("GitHub情報を更新"))}
                       disabled={ghLoading}
                       onClick={() => void refreshGitHub()}
                     >
@@ -1161,7 +1164,7 @@ export function RightPane({
                       openContextMenu(e.clientX, e.clientY, [
                         ...(currentGhData.webUrl
                           ? [
-                              { id: "gh-open-web", label: t("GitHub で開く"), onSelect: () => openExternalUrl(currentGhData.webUrl!) },
+                              { id: "gh-open-web", label: ft(t("GitHub で開く")), onSelect: () => openExternalUrl(currentGhData.webUrl!) },
                               { id: "gh-copy-url", label: t("リポジトリ URL をコピー"), onSelect: () => copyTextWithToast(currentGhData.webUrl!, t("URL をコピーしました")) },
                             ]
                           : []),
@@ -1174,7 +1177,7 @@ export function RightPane({
                         { id: "gh-pull", label: "Pull", disabled: ghBusyAction !== null, onSelect: () => { void runGitSync("pull"); } },
                         { id: "gh-push", label: "Push", disabled: ghBusyAction !== null, onSelect: () => { void runGitSync("push"); } },
                         { type: "separator" },
-                        { id: "gh-refresh", label: t("GitHub情報を更新"), disabled: ghLoading, onSelect: () => { void refreshGitHub(); } },
+                        { id: "gh-refresh", label: ft(t("GitHub情報を更新")), disabled: ghLoading, onSelect: () => { void refreshGitHub(); } },
                       ]);
                     }}
                   >
@@ -1187,8 +1190,8 @@ export function RightPane({
                           <button
                             type="button"
                             className="gh-icon-btn"
-                            title={t("GitHub で開く")}
-                            aria-label={t("GitHub で開く")}
+                            title={ft(t("GitHub で開く"))}
+                            aria-label={ft(t("GitHub で開く"))}
                             onClick={() => openExternalUrl(currentGhData.webUrl!)}
                           >
                             <ExternalLinkIco size={12} />
@@ -1197,8 +1200,8 @@ export function RightPane({
                         <button
                           type="button"
                           className="gh-icon-btn"
-                          title={t("GitHub情報を更新")}
-                          aria-label={t("GitHub情報を更新")}
+                          title={ft(t("GitHub情報を更新"))}
+                          aria-label={ft(t("GitHub情報を更新"))}
                           disabled={ghLoading}
                           onClick={() => void refreshGitHub()}
                         >
@@ -1249,7 +1252,7 @@ export function RightPane({
                           setGhPrOpen(!ghPrOpen);
                         }}
                       >
-                        {t("PR作成")}
+                        {ft(t("PR作成"))}
                       </button>
                     </div>
                     {currentGhNotice && (
@@ -1257,7 +1260,7 @@ export function RightPane({
                         <span>{currentGhNotice.text}</span>
                         {currentGhNotice.url && (
                           <button type="button" className="gh-notice-link" onClick={() => openExternalUrl(currentGhNotice.url!)}>
-                            {prNumberFromUrl(currentGhNotice.url) || t("GitHub で開く")} <ExternalLinkIco size={11} />
+                            {prNumberFromUrl(currentGhNotice.url) || ft(t("GitHub で開く"))} <ExternalLinkIco size={11} />
                           </button>
                         )}
                       </div>
@@ -1267,7 +1270,7 @@ export function RightPane({
                         <input
                           value={ghPrTitle}
                           onChange={(e) => setGhPrTitle(e.target.value)}
-                          placeholder={t("PR のタイトル")}
+                          placeholder={ft(t("PR のタイトル"))}
                           disabled={ghBusyAction === "pr"}
                         />
                         <textarea
@@ -1284,7 +1287,7 @@ export function RightPane({
                             onChange={(e) => setGhPrDraft(e.target.checked)}
                             disabled={ghBusyAction === "pr"}
                           />
-                          <span>{t("Draft PR として作成")}</span>
+                          <span>{ft(t("Draft PR として作成"))}</span>
                         </label>
                         <div className="gh-form-actions">
                           <button type="button" className="gh-act-btn" disabled={ghBusyAction === "pr"} onClick={() => setGhPrOpen(false)}>
@@ -1296,7 +1299,7 @@ export function RightPane({
                             disabled={ghBusyAction === "pr" || !ghPrTitle.trim()}
                             onClick={() => void submitGhPr()}
                           >
-                            {ghBusyAction === "pr" ? t("作成中…") : t("PR を作成")}
+                            {ghBusyAction === "pr" ? t("作成中…") : ft(t("PR を作成"))}
                           </button>
                         </div>
                       </div>
@@ -1304,21 +1307,21 @@ export function RightPane({
                   </div>
 
                   {!currentGhData.ghAvailable ? (
-                    <div className="gh-notice muted">{t("gh CLI が見つかりません（PR・Issue表示には GitHub CLI が必要です）")}</div>
+                    <div className="gh-notice muted">{ft(t("gh CLI が見つかりません（PR・Issue表示には GitHub CLI が必要です）"))}</div>
                   ) : !currentGhData.ghAuthed ? (
-                    <div className="gh-notice muted">{t("gh auth login でログインすると PR・Issue を表示できます")}</div>
+                    <div className="gh-notice muted">{ft(t("gh auth login でログインすると PR・Issue を表示できます"))}</div>
                   ) : !currentGhData.repoSlug ? (
-                    <div className="gh-notice muted">{t("GitHub リモートが未設定です")}</div>
+                    <div className="gh-notice muted">{ft(t("GitHub リモートが未設定です"))}</div>
                   ) : (
                     <>
                       {currentGhData.ghError && <div className="gh-notice err">{currentGhData.ghError}</div>}
                       <div className="gh-sec">
                         <div className="gh-sec-head">
-                          <span>Pull Requests</span>
+                          <span>{forgeText("Pull Requests", isGitLab)}</span>
                           <span className="rtab-count">{currentGhData.prs.length}</span>
                         </div>
                         {currentGhData.prs.length === 0 ? (
-                          <div className="gh-empty-sec dim small">{t("オープンな PR はありません")}</div>
+                          <div className="gh-empty-sec dim small">{ft(t("オープンな PR はありません"))}</div>
                         ) : (
                           currentGhData.prs.map((pr) => (
                             <div
@@ -1329,8 +1332,8 @@ export function RightPane({
                                 e.stopPropagation();
                                 openContextMenu(e.clientX, e.clientY, [
                                   { id: "pr-review", label: t("レビュー依頼"), onSelect: () => requestPrReview(pr) },
-                                  { id: "pr-open", label: t("GitHub で開く"), onSelect: () => openExternalUrl(pr.url) },
-                                  { id: "pr-copy-url", label: t("PR URL をコピー"), onSelect: () => copyTextWithToast(pr.url, t("URL をコピーしました")) },
+                                  { id: "pr-open", label: ft(t("GitHub で開く")), onSelect: () => openExternalUrl(pr.url) },
+                                  { id: "pr-copy-url", label: ft(t("PR URL をコピー")), onSelect: () => copyTextWithToast(pr.url, t("URL をコピーしました")) },
                                   { id: "pr-copy-branch", label: t("ブランチ名をコピー"), onSelect: () => copyTextWithToast(pr.headRefName) },
                                 ]);
                               }}
@@ -1342,7 +1345,7 @@ export function RightPane({
                                     title={pr.checksState === "pass" ? t("CI チェック成功") : pr.checksState === "fail" ? t("CI チェック失敗") : t("CI チェック実行中")}
                                   />
                                 )}
-                                <span className="gh-num">#{pr.number}</span>
+                                <span className="gh-num">{pullRef(pr.number, isGitLab)}</span>
                                 <span className="gh-item-title" title={pr.title}>{pr.title}</span>
                                 {pr.isDraft && <span className="gh-badge draft">Draft</span>}
                               </div>
@@ -1359,11 +1362,14 @@ export function RightPane({
                                 >
                                   {t("レビュー依頼")}
                                 </button>
+                                {pr.checksState === "fail" && <button type="button" className="gh-act-btn" disabled={ghBusyAction !== null} onClick={() => void requestCiFix(pr)}>
+                                  {ghBusyAction === "ci" ? t("ログを取得中…") : t("CI の修正を依頼")}
+                                </button>}
                                 <button
                                   type="button"
                                   className="gh-icon-btn"
-                                  title={t("GitHub で開く")}
-                                  aria-label={t("GitHub で開く")}
+                                  title={ft(t("GitHub で開く"))}
+                                  aria-label={ft(t("GitHub で開く"))}
                                   onClick={() => openExternalUrl(pr.url)}
                                 >
                                   <ExternalLinkIco size={12} />
@@ -1391,7 +1397,7 @@ export function RightPane({
                                 e.stopPropagation();
                                 openContextMenu(e.clientX, e.clientY, [
                                   { id: "issue-thread", label: t("スレッド作成"), onSelect: () => createThreadFromIssue(issue) },
-                                  { id: "issue-open", label: t("GitHub で開く"), onSelect: () => openExternalUrl(issue.url) },
+                                  { id: "issue-open", label: ft(t("GitHub で開く")), onSelect: () => openExternalUrl(issue.url) },
                                   { id: "issue-copy-url", label: t("Issue URL をコピー"), onSelect: () => copyTextWithToast(issue.url, t("URL をコピーしました")) },
                                 ]);
                               }}
@@ -1418,8 +1424,8 @@ export function RightPane({
                                 <button
                                   type="button"
                                   className="gh-icon-btn"
-                                  title={t("GitHub で開く")}
-                                  aria-label={t("GitHub で開く")}
+                                  title={ft(t("GitHub で開く"))}
+                                  aria-label={ft(t("GitHub で開く"))}
                                   onClick={() => openExternalUrl(issue.url)}
                                 >
                                   <ExternalLinkIco size={12} />
@@ -1435,6 +1441,7 @@ export function RightPane({
               )}
             </div>
           )}
+          {activeRightTab === "issues" && <IssueTrackerPane canCreate={Boolean(ghTargetCwd)} onCreateThread={createThreadFromTracker} />}
           {activeRightTab === "info" && (
             <div
               className="info-pane"
@@ -1464,7 +1471,7 @@ export function RightPane({
                             label: t("履歴を復元"),
                             onSelect: () => {
                               void restoreFromTranscript(activeChat).then((n) =>
-                                setRestoreNote(n < 0 ? "全文ファイルがありません" : n === 0 ? "復元できる投稿はありませんでした" : `${n}件を復元しました`),
+                                setRestoreNote(n < 0 ? t("全文ファイルがありません") : n === 0 ? t("復元できる投稿はありませんでした") : tf("{n}件を復元しました", { n })),
                               );
                             },
                           },
@@ -1495,26 +1502,18 @@ export function RightPane({
                     <div className="info-sec">{t("リモートホスト")}</div>
                     <div className="info-row"><span>{t("リモートマシン")}</span><b>🌐 {activeRemotePeer.label}</b></div>
                     <div className="info-row"><span>URL</span><b className="mono">{activeRemotePeer.url}</b></div>
-                    <div className="info-sec">スレッド</div>
-                    <div className="info-row"><span>タイトル</span><b>{activeRemoteChat.title}</b></div>
-                    {proj && <div className="info-row"><span>プロジェクト</span><b>{proj.name}</b></div>}
-                    <div className="info-row"><span>作業フォルダ</span><b className="mono">{activeRemoteChat.cwd}</b></div>
-                    <div className="info-row"><span>作成</span><b>{new Date(activeRemoteChat.createdAt).toLocaleString("ja-JP", { hour12: false })}</b></div>
-                    <div className="info-row"><span>発言数</span><b>エージェント {counts.agent}・あなた {counts.user}・システム {counts.system}・アクティビティ {counts.activity}</b></div>
+                    <div className="info-sec">{t("スレッド")}</div>
+                    <div className="info-row"><span>{t("タイトル")}</span><b>{activeRemoteChat.title}</b></div>
+                    {proj && <div className="info-row"><span>{t("プロジェクト")}</span><b>{proj.name}</b></div>}
+                    <div className="info-row"><span>{t("作業フォルダ")}</span><b className="mono">{activeRemoteChat.cwd}</b></div>
+                    <div className="info-row"><span>{t("作成")}</span><b>{new Date(activeRemoteChat.createdAt).toLocaleString(dateLocale(), { hour12: false })}</b></div>
+                    <div className="info-row"><span>{t("発言数")}</span><b>{tf("エージェント {agent}・あなた {user}・システム {system}・アクティビティ {activity}", counts)}</b></div>
                     {!activeRemoteChat.dmAgent && (
                       <>
-                        {activeRemoteChat.threadSummary && (
-                          <>
-                            <div className="info-sec">{t("スレッド要約（司書メモリ）")}</div>
-                            <div className="decision-log-box">
-                              <div className="small">{activeRemoteChat.threadSummary}</div>
-                            </div>
-                          </>
-                        )}
                         <div className="info-sec">{t("確定事項（Decision Log）")}</div>
                         <div className="decision-log-box">
                           {(activeRemoteChat.decisionLog ?? []).length === 0 ? (
-                            <div className="dim small">{t("[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
+                            <div className="dim small">{t("[[decision]] への回答や Conductor の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
                           ) : (
                             <ol className="decision-log-list">
                               {(activeRemoteChat.decisionLog ?? []).map((item, idx) => (
@@ -1616,11 +1615,11 @@ export function RightPane({
                       const hasSession = rSessionSet.has(id);
                       return (
                         <div key={id} className="info-agent">
-                          <div className="info-row"><span>{remoteAgentName(id)}</span><b>{isBusy ? "応答中" : ag?.off ? "OFF" : "待機中"}</b></div>
-                          {ag?.model && <div className="info-row"><span>モデル</span><b>{[ag.model, ag.effort].filter(Boolean).join(" ")}</b></div>}
+                          <div className="info-row"><span>{remoteAgentName(id)}</span><b>{isBusy ? t("応答中") : ag?.off ? "OFF" : t("待機中")}</b></div>
+                          {ag?.model && <div className="info-row"><span>{t("モデル")}</span><b>{[ag.model, ag.effort].filter(Boolean).join(" ")}</b></div>}
                           {hasSession && remoteOnline && onResetRemoteSessions && (
                             <div className="info-row">
-                              <span>セッション</span>
+                              <span>{t("セッション")}</span>
                               <b className="info-session-cell">
                                 <button
                                   className="mini"
@@ -1631,9 +1630,9 @@ export function RightPane({
                               </b>
                             </div>
                           )}
-                          {ut && total > 0 && <div className="info-row"><span>トークン</span><b>計 {total.toLocaleString()}（入力 {ut.in.toLocaleString()}・キャッシュ {ut.cache.toLocaleString()}・出力 {ut.out.toLocaleString()}）</b></div>}
+                          {ut && total > 0 && <div className="info-row"><span>{t("トークン")}</span><b>{tf("計 {total}（入力 {in}・キャッシュ {cache}・出力 {out}）", { total: total.toLocaleString(), in: ut.in.toLocaleString(), cache: ut.cache.toLocaleString(), out: ut.out.toLocaleString() })}</b></div>}
                           {rl && rl.windows.map((w) => (
-                            <div key={w.key} className="info-row"><span>{winLabel(w.key)}</span><b>残り {Math.round(w.remaining * 100)}%{w.resetsAt ? `（${fmtReset(w.resetsAt)} リセット）` : ""}</b></div>
+                            <div key={w.key} className="info-row"><span>{winLabel(w.key)}</span><b>{tf("残り {pct}%", { pct: Math.round(w.remaining * 100) })}{w.resetsAt ? tf("（{time} リセット）", { time: fmtReset(w.resetsAt) }) : ""}</b></div>
                           ))}
                         </div>
                       );
@@ -1641,7 +1640,7 @@ export function RightPane({
                   </>
                 );
               })() : !activeChat ? (
-                <div className="dim small">（スレッド未選択）</div>
+                <div className="dim small">{t("（スレッド未選択）")}</div>
               ) : (() => {
                 const proj = activeChat.projectId ? ui.projects.find((p) => p.id === activeChat.projectId) : undefined;
                 const counts = { agent: 0, user: 0, system: 0, activity: 0 } as Record<string, number>;
@@ -1649,80 +1648,22 @@ export function RightPane({
                 const memberIds = activeChat.dmAgent ? [activeChat.dmAgent] : participantsOf(activeChat);
                 return (
                   <>
-                    <div className="info-sec">スレッド</div>
-                    <div className="info-row"><span>タイトル</span><b>{activeChat.title}</b></div>
-                    <div className="info-row"><span>種別</span><b>{activeChat.dmAgent ? `DM（${agentName(activeChat.dmAgent)}）` : proj ? "プロジェクトのスレッド" : "プロジェクトなしスレッド"}</b></div>
-                    {proj && <div className="info-row"><span>プロジェクト</span><b>{proj.name}</b></div>}
-                    <div className="info-row"><span>作業フォルダ</span><b className="mono">{activeChat.cwd}</b></div>
-                    <div className="info-row"><span>作成</span><b>{new Date(activeChat.createdAt).toLocaleString("ja-JP", { hour12: false })}</b></div>
-                    <div className="info-row"><span>発言数</span><b>エージェント {counts.agent}・あなた {counts.user}・システム {counts.system}・アクティビティ {counts.activity}</b></div>
+                    <div className="info-sec">{t("スレッド")}</div>
+                    <div className="info-row"><span>{t("タイトル")}</span><b>{activeChat.title}</b></div>
+                    <div className="info-row"><span>{t("種別")}</span><b>{activeChat.dmAgent ? `DM（${agentName(activeChat.dmAgent)}）` : proj ? t("プロジェクトのスレッド") : t("プロジェクトなしスレッド")}</b></div>
+                    {proj && <div className="info-row"><span>{t("プロジェクト")}</span><b>{proj.name}</b></div>}
+                    <div className="info-row"><span>{t("作業フォルダ")}</span><b className="mono">{activeChat.cwd}</b></div>
+                    <div className="info-row"><span>{t("作成")}</span><b>{new Date(activeChat.createdAt).toLocaleString(dateLocale(), { hour12: false })}</b></div>
+                    <div className="info-row"><span>{t("発言数")}</span><b>{tf("エージェント {agent}・あなた {user}・システム {system}・アクティビティ {activity}", counts)}</b></div>
                     {!activeChat.dmAgent && (
-                      <div className="info-row"><span>履歴の復元</span><b><button className="mini" onClick={() => { void restoreFromTranscript(activeChat).then((n) => setRestoreNote(n < 0 ? "全文ファイルがありません" : n === 0 ? "復元できる投稿はありませんでした" : `${n}件を復元しました`)); }}>全文ファイルから復元</button>{restoreNote && <span className="dim small"> {restoreNote}</span>}</b></div>
+                      <div className="info-row"><span>{t("履歴の復元")}</span><b><button className="mini" onClick={() => { void restoreFromTranscript(activeChat).then((n) => setRestoreNote(n < 0 ? t("全文ファイルがありません") : n === 0 ? t("復元できる投稿はありませんでした") : tf("{n}件を復元しました", { n }))); }}>{t("全文ファイルから復元")}</button>{restoreNote && <span className="dim small"> {restoreNote}</span>}</b></div>
                     )}
                     {!activeChat.dmAgent && (
                       <>
-                        <div className="info-sec">{t("スレッド要約（司書メモリ）")}</div>
-                        <div className="decision-log-box">
-                          {editingSummary ? (
-                            <div className="decision-log-edit">
-                              <input
-                                value={summaryDraft}
-                                onChange={(e) => setSummaryDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    onUpdateThreadSummary(activeChat.id, summaryDraft);
-                                    setEditingSummary(false);
-                                  } else if (e.key === "Escape") {
-                                    setEditingSummary(false);
-                                  }
-                                }}
-                                autoFocus
-                              />
-                              <button
-                                className="mini"
-                                onClick={() => {
-                                  onUpdateThreadSummary(activeChat.id, summaryDraft);
-                                  setEditingSummary(false);
-                                }}
-                              >{t("保存")}</button>
-                              <button className="mini" onClick={() => setEditingSummary(false)}>{t("キャンセル")}</button>
-                            </div>
-                          ) : activeChat.threadSummary ? (
-                            <div className="decision-log-row">
-                              <span className="decision-log-text">{activeChat.threadSummary}</span>
-                              <span className="decision-log-actions">
-                                <button
-                                  className="mini"
-                                  onClick={() => {
-                                    setSummaryDraft(activeChat.threadSummary ?? "");
-                                    setEditingSummary(true);
-                                  }}
-                                >{t("編集")}</button>
-                                <button
-                                  className="mini"
-                                  onClick={() => onUpdateThreadSummary(activeChat.id, "")}
-                                >{t("クリア")}</button>
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="decision-log-row">
-                              <span className="dim small">{t("Observer（司書）の [[summary:...]] で自動更新されます。手動で編集することもできます。")}</span>
-                              <span className="decision-log-actions">
-                                <button
-                                  className="mini"
-                                  onClick={() => {
-                                    setSummaryDraft("");
-                                    setEditingSummary(true);
-                                  }}
-                                >{t("編集")}</button>
-                              </span>
-                            </div>
-                          )}
-                        </div>
                         <div className="info-sec">{t("確定事項（Decision Log）")}</div>
                         <div className="decision-log-box">
                           {(activeChat.decisionLog ?? []).length === 0 ? (
-                            <div className="dim small">{t("[[decision]] への回答や Conductor / Observer の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
+                            <div className="dim small">{t("[[decision]] への回答や Conductor の [[pin:...]] で自動記録されます。手動で追加することもできます。")}</div>
                           ) : (
                             <ol className="decision-log-list">
                               {(activeChat.decisionLog ?? []).map((item, idx) => (
@@ -1819,11 +1760,11 @@ export function RightPane({
                       const isBusy = agentStatus(id) === "busy";
                       return (
                         <div key={id} className="info-agent">
-                          <div className="info-row"><span>{agentName(id)}</span><b>{isBusy ? "応答中" : agentStatus(id) === "idle" ? "待機中" : "未確認"}</b></div>
-                          {partModelEffort(activeChat, id) && <div className="info-row"><span>モデル</span><b>{partModelEffort(activeChat, id)}</b></div>}
+                          <div className="info-row"><span>{agentName(id)}</span><b>{isBusy ? t("応答中") : agentStatus(id) === "idle" ? t("待機中") : t("未確認")}</b></div>
+                          {partModelEffort(activeChat, id) && <div className="info-row"><span>{t("モデル")}</span><b>{partModelEffort(activeChat, id)}</b></div>}
                           {sid && (
                             <div className="info-row">
-                              <span>セッション</span>
+                              <span>{t("セッション")}</span>
                               <b className="info-session-cell">
                                 <span className="mono">{sid.length > 18 ? `${sid.slice(0, 18)}…` : sid}</span>
                                 <button
@@ -1835,18 +1776,18 @@ export function RightPane({
                               </b>
                             </div>
                           )}
-                          {ut && total > 0 && <div className="info-row"><span>トークン</span><b>計 {total.toLocaleString()}（入力 {ut.in.toLocaleString()}・キャッシュ {ut.cache.toLocaleString()}・出力 {ut.out.toLocaleString()}）</b></div>}
+                          {ut && total > 0 && <div className="info-row"><span>{t("トークン")}</span><b>{tf("計 {total}（入力 {in}・キャッシュ {cache}・出力 {out}）", { total: total.toLocaleString(), in: ut.in.toLocaleString(), cache: ut.cache.toLocaleString(), out: ut.out.toLocaleString() })}</b></div>}
                           {rl && rl.windows.map((w) => (
-                            <div key={w.key} className="info-row"><span>{winLabel(w.key)}</span><b>残り {Math.round(w.remaining * 100)}%{w.resetsAt ? `（${fmtReset(w.resetsAt)} リセット）` : ""}</b></div>
+                            <div key={w.key} className="info-row"><span>{winLabel(w.key)}</span><b>{tf("残り {pct}%", { pct: Math.round(w.remaining * 100) })}{w.resetsAt ? tf("（{time} リセット）", { time: fmtReset(w.resetsAt) }) : ""}</b></div>
                           ))}
                         </div>
                       );
                     })}
                     {proj && (
                       <>
-                        <div className="info-sec">プロジェクト</div>
-                        <div className="info-row"><span>フォルダ</span><b className="mono">{proj.folder}</b></div>
-                        <div className="info-row"><span>スレッド数</span><b>{ui.chats.filter((c) => c.projectId === proj.id).length}</b></div>
+                        <div className="info-sec">{t("プロジェクト")}</div>
+                        <div className="info-row"><span>{t("フォルダ")}</span><b className="mono">{proj.folder}</b></div>
+                        <div className="info-row"><span>{t("スレッド数")}</span><b>{ui.chats.filter((c) => c.projectId === proj.id).length}</b></div>
                       </>
                     )}
                   </>
@@ -1894,7 +1835,7 @@ export function RightPane({
                     </div>
                   );
                 })}
-                {activityMsgs.length === 0 && <div className="term-line dim">（ツール実行がここに流れます）</div>}
+                {activityMsgs.length === 0 && <div className="term-line dim">{t("（ツール実行がここに流れます）")}</div>}
               </div>
             );
           })()}

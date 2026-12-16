@@ -21,6 +21,9 @@ Design notes:
   session/prompt response returns. The adapter never sends a
   follow-up prompt of its own, and out-of-turn updates are
   dropped (OpenCode has no agy-style wake-up reports).
+- The same core drives any other ACP agent (Gemini CLI, Copilot,
+  goose, ...) when main.py is started with --agent-id/--agent-name/
+  --acp-args; `AcpAgent` holds what differs from OpenCode.
 - session.dispose is not implemented: the adapter drops its own
   state via session.stop + host-side cleanup, and OpenCode's own
   session store remains the user's, same as their terminal use.
@@ -40,6 +43,8 @@ import time
 import traceback
 import urllib.parse
 import uuid
+
+from cli_locate import inspect_cli
 
 PROTOCOL_VERSION = '1'
 ADAPTER_VERSION = '1.0.0'
@@ -165,6 +170,59 @@ class AcpError(Exception):
         self.code = code
 
 
+# JSON-RPC error code ACP reserves for "sign in first".
+AUTH_REQUIRED = -32000
+# Names under which agents offer a mode that does not change files.
+READ_ONLY_MODES = ('plan', 'read-only', 'readonly', 'read_only', 'ask')
+
+
+class AcpAgent:
+    """Which ACP agent this process drives. The defaults are OpenCode."""
+
+    def __init__(self, agent_id='opencode', name='OpenCode', acp_args=('acp',)):
+        self.id = agent_id
+        self.name = name
+        self.acp_args = list(acp_args)
+        self.is_opencode = agent_id == 'opencode'
+
+    def wanted_mode(self, read_only, option, initial):
+        """The mode value for a permission policy, or None to leave it."""
+        if self.is_opencode:
+            return 'plan' if read_only else 'build'
+        if not read_only:
+            return initial
+        for wanted in READ_ONLY_MODES:
+            for o in (option or {}).get('options') or []:
+                # Some agents use URIs whose fragment names the mode.
+                if str(o.get('value') or '').lower().rsplit('#', 1)[-1] == wanted:
+                    return o['value']
+        return None
+
+
+def session_options(result):
+    """The model / thought_level / mode selectors of a session, by
+    category. Agents that predate config options report `models` and
+    `modes` instead and are set through their own methods."""
+    options = {}
+    for o in result.get('configOptions') or []:
+        key = o.get('category') or {'effort': 'thought_level'}.get(o.get('id'), o.get('id'))
+        flat = []
+        for item in o.get('options') or []:
+            flat.extend(item['options'] if isinstance(item.get('options'), list) else [item])
+        options.setdefault(key, {**o, 'options': flat})
+    models = result.get('models') or {}
+    if 'model' not in options and models.get('availableModels'):
+        options['model'] = {
+            'id': 'model', 'setter': ('session/set_model', 'modelId'), 'currentValue': models.get('currentModelId'),
+            'options': [{'value': m.get('modelId'), 'name': m.get('name')} for m in models['availableModels']]}
+    modes = result.get('modes') or {}
+    if 'mode' not in options and modes.get('availableModes'):
+        options['mode'] = {
+            'id': 'mode', 'setter': ('session/set_mode', 'modeId'), 'currentValue': modes.get('currentModeId'),
+            'options': [{'value': m.get('id'), 'name': m.get('name')} for m in modes['availableModes']]}
+    return options
+
+
 class AcpProcess:
     """One `opencode acp` subprocess and its JSON-RPC plumbing.
 
@@ -174,8 +232,11 @@ class AcpProcess:
       must return the ACP outcome object (blocks until decided).
     """
 
-    def __init__(self, cli, cwd, state_dir, tag):
+    def __init__(self, cli, cwd, state_dir, tag, agent=None):
         self.cli = cli
+        self.agent = agent or AcpAgent()
+        self.capabilities = {}
+        self.auth_methods = []
         self.cwd = cwd
         self.on_update = None
         self.on_permission = None
@@ -188,7 +249,7 @@ class AcpProcess:
         err_path = Path(state_dir) / f'acp-stderr-{tag}.log'
         self._err_file = err_path.open('a', encoding='utf-8')
         self.proc = subprocess.Popen(
-            [cli, 'acp'], cwd=cwd,
+            [cli, *self.agent.acp_args], cwd=cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err_file,
             text=True, encoding='utf-8', bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
@@ -223,7 +284,7 @@ class AcpProcess:
         while not event.wait(2):
             if not self.alive():
                 self._pending.pop(rid, None)
-                raise AcpError('opencode process exited')
+                raise AcpError(f'{self.agent.name} process exited')
             if deadline is not None and time.monotonic() > deadline:
                 self._pending.pop(rid, None)
                 raise AcpError(f'timeout waiting for {method}')
@@ -231,6 +292,37 @@ class AcpProcess:
             err = slot['error'] or {}
             raise AcpError(str(err.get('message') or 'acp error'), err.get('code'))
         return slot.get('result') or {}
+
+    def initialize(self, timeout):
+        result = self.request('initialize', {
+            'protocolVersion': 1,
+            'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False,
+                                   'elicitation': {'form': {}}},
+            'clientInfo': {'name': f'aurqis2-{self.agent.id}-adapter', 'version': ADAPTER_VERSION},
+        }, timeout=timeout)
+        self.capabilities = result.get('agentCapabilities') or {}
+        self.auth_methods = [m for m in result.get('authMethods') or [] if isinstance(m, dict) and m.get('id')]
+
+    def open_session(self, method, params, timeout, interactive):
+        """session/new or session/load. Some agents want an explicit
+        `authenticate` even when their CLI is signed in; one that may
+        open a browser is used only when the user is waiting for it."""
+        try:
+            return self.request(method, params, timeout=timeout)
+        except AcpError as error:
+            needs_auth = error.code == AUTH_REQUIRED or 'authenticat' in str(error).lower()
+            if self.agent.is_opencode or not needs_auth:
+                raise
+            stored = [m for m in self.auth_methods if 'cached' in m['id']]
+            login = [m for m in self.auth_methods if m.get('type') in (None, 'agent')] if interactive else []
+            method_id = next((m['id'] for m in stored + login), None)
+            if method_id is None:
+                raise AcpError(f'authentication required: {error}', error.code)
+            try:
+                self.request('authenticate', {'methodId': method_id}, timeout=180)
+            except AcpError as failed:
+                raise AcpError(f'authentication required: {failed}', AUTH_REQUIRED)
+            return self.request(method, params, timeout=timeout)
 
     def notify(self, method, params):
         try:
@@ -330,11 +422,12 @@ class TurnState:
 
 
 class OpencodeAdapter:
-    def __init__(self, state_dir, cli='opencode', approval_timeout_sec=DEFAULT_APPROVAL_TIMEOUT_SEC, turn_idle_timeout_sec=None, emit=None):
+    def __init__(self, state_dir, cli='opencode', approval_timeout_sec=DEFAULT_APPROVAL_TIMEOUT_SEC, turn_idle_timeout_sec=None, emit=None, agent=None):
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         (self.state_dir / 'events').mkdir(exist_ok=True)
         self.cli = cli
+        self.agent = agent or AcpAgent()
         self.approval_timeout_sec = approval_timeout_sec
         self.turn_idle_timeout_sec = turn_idle_timeout_sec
         self._emit_cb = emit or (lambda event: None)
@@ -390,7 +483,7 @@ class OpencodeAdapter:
                 'ops': self.ops,
                 'sessions': {
                     sid: {k: v for k, v in rec.items()
-                          if k in ('acp_id', 'cwd', 'role', 'policy', 'model', 'effort', 'seq', 'ended')}
+                          if k in ('acp_id', 'cwd', 'role', 'policy', 'model', 'effort', 'seq', 'ended', 'prefix', 'initial_mode')}
                     for sid, rec in self.sessions.items()
                 },
             }
@@ -488,14 +581,9 @@ class OpencodeAdapter:
         probe_cwd.mkdir(exist_ok=True)
         proc = None
         try:
-            proc = AcpProcess(self.cli, str(probe_cwd), str(self.state_dir), 'probe')
-            proc.request('initialize', {
-                'protocolVersion': 1,
-                'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False,
-                                   'elicitation': {'form': {}}},
-                'clientInfo': {'name': 'aurqis2-opencode-adapter', 'version': ADAPTER_VERSION},
-            }, timeout=60)
-            result = proc.request('session/new', {'cwd': str(probe_cwd), 'mcpServers': []}, timeout=120)
+            proc = AcpProcess(self.cli, str(probe_cwd), str(self.state_dir), 'probe', self.agent)
+            proc.initialize(60)
+            result = proc.open_session('session/new', {'cwd': str(probe_cwd), 'mcpServers': []}, 120, interactive=False)
             models = _models_from_new(result)
             try:
                 proc.request('session/close', {'sessionId': result.get('sessionId')}, timeout=10)
@@ -516,7 +604,12 @@ class OpencodeAdapter:
     def auth_status(self):
         if self._models is None:
             self.list_models()
+        name = self.agent.name
         detail = {
+            'ok': f'{name} is ready.',
+            'missing': f'{name} is not installed, or not signed in. Start it once in a terminal and sign in there.',
+            'unknown': f'{name} has not been checked yet.',
+        }.get(self._auth, '') if not self.agent.is_opencode else {
             'ok': 'opencode is usable (a provider is connected, or free models are available).',
             'missing': 'opencode is not installed, or no provider is connected (run `opencode auth login`).',
             'unknown': 'opencode sign-in state has not been probed yet.',
@@ -528,8 +621,8 @@ class OpencodeAdapter:
     def describe(self):
         return {
             'protocolVersion': PROTOCOL_VERSION,
-            'adapter': {'id': 'opencode', 'name': 'OpenCode', 'version': ADAPTER_VERSION},
-            'agent': {'displayName': 'opencode'},
+            'adapter': {'id': self.agent.id, 'name': self.agent.name, 'version': ADAPTER_VERSION},
+            'agent': {'displayName': 'opencode' if self.agent.is_opencode else self.agent.name},
             'capabilities': {
                 'canEdit': True,
                 'canPlan': True,
@@ -547,6 +640,7 @@ class OpencodeAdapter:
                 'approvalTimeoutSec': int(self.approval_timeout_sec),
                 'operationRetentionSec': 86400,
             },
+            'cli': inspect_cli(self.cli),
         }
 
     # ---------- request dispatch / idempotency ----------
@@ -607,17 +701,16 @@ class OpencodeAdapter:
     # ---------- ACP session lifecycle ----------
 
     def _spawn(self, rec):
-        proc = AcpProcess(self.cli, rec['cwd'], str(self.state_dir), rec['id'])
+        proc = AcpProcess(self.cli, rec['cwd'], str(self.state_dir), re.sub(r'[^A-Za-z0-9._-]', '_', rec['id']), self.agent)
         sid = rec['id']
         proc.on_update = lambda update: self._on_update(sid, update)
         proc.on_permission = lambda params: self._on_permission(sid, params)
         proc.on_elicitation = lambda params: self._on_elicitation(sid, params)
-        proc.request('initialize', {
-            'protocolVersion': 1,
-            'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False,
-                                   'elicitation': {'form': {}}},
-            'clientInfo': {'name': 'aurqis2-opencode-adapter', 'version': ADAPTER_VERSION},
-        }, timeout=30)
+        try:
+            proc.initialize(30 if self.agent.is_opencode else 60)
+        except AcpError:
+            proc.close()
+            raise
         rec['proc'] = proc
         return proc
 
@@ -628,8 +721,10 @@ class OpencodeAdapter:
         the session/new (or session/load) result: `model` (category
         model), `effort` (category thought_level) and `mode`
         (category mode: build/plan)."""
-        options = {o.get('category'): o for o in (result.get('configOptions') or [])}
+        options = session_options(result)
         rec['config_options'] = options
+        if 'initial_mode' not in rec:
+            rec['initial_mode'] = (options.get('mode') or {}).get('currentValue')
         return self._sync_acp_options(rec, options)
 
     def _sync_acp_options(self, rec, options=None):
@@ -649,7 +744,14 @@ class OpencodeAdapter:
                 want['thought_level'] = 'default'
         # Mode follows the permission policy deterministically:
         # read-only -> plan, edit -> build.
-        want['mode'] = 'plan' if (rec.get('policy') or {}).get('mode') == 'read-only' else 'build'
+        read_only = (rec.get('policy') or {}).get('mode') == 'read-only'
+        mode = self.agent.wanted_mode(read_only, options.get('mode'), rec.get('initial_mode'))
+        if mode:
+            want['mode'] = mode
+        elif read_only:
+            self.emit(rec['id'], 'session.activity',
+                      text=f'{self.agent.name} には読み取り専用モードがありません。許可を求める操作はすべて拒否しますが、'
+                           '許可を求めずに行う変更は止められません。')
         skipped = []
         for category, value in want.items():
             current = options.get(category)
@@ -665,14 +767,18 @@ class OpencodeAdapter:
                 skipped.append(f'{category}={value}')
                 continue
             try:
+                if current.get('setter'):
+                    method, field = current['setter']
+                    proc.request(method, {'sessionId': rec['acp_id'], field: value}, timeout=30)
+                    current['currentValue'] = value
+                    continue
                 updated = proc.request('session/set_config_option', {
                     'sessionId': rec['acp_id'], 'configId': current.get('id') or category, 'value': value,
                 }, timeout=30)
             except AcpError as e:
                 skipped.append(f'{category}={value} ({e})')
                 continue
-            for o in (updated.get('configOptions') or []):
-                options[o.get('category')] = o
+            options.update(session_options(updated))
         rec['config_options'] = options
         if skipped:
             self.emit(rec['id'], 'session.activity',
@@ -707,18 +813,20 @@ class OpencodeAdapter:
             'proc': None, 'turn': None, 'pending_approvals': {}, 'loading': False,
             'config_options': {}, 'turn_seq': 0, 'first_prefix': self._first_prefix(args),
         }
+        if not self.agent.is_opencode:
+            rec['prefix'] = rec['first_prefix']
         self.sessions[session_id] = rec
         try:
             proc = self._spawn(rec)
-            result = proc.request('session/new', {'cwd': cwd, 'mcpServers': []}, timeout=60)
+            result = proc.open_session('session/new', {'cwd': cwd, 'mcpServers': []}, 60, interactive=True)
         except FileNotFoundError:
             self.sessions.pop(session_id, None)
-            raise AdapterError('not_found', f'opencode executable not found: {self.cli}')
+            raise AdapterError('not_found', f'{self.agent.name} executable not found: {self.cli}')
         except AcpError as e:
             if rec.get('proc') is not None:
                 rec['proc'].close()
             self.sessions.pop(session_id, None)
-            raise AdapterError(self._classify(str(e)), f'opencode session start failed: {e}')
+            raise AdapterError(self._classify(str(e)), f'{self.agent.name} session start failed: {e}')
         rec['acp_id'] = result.get('sessionId')
         rec['applied_model'], rec['applied_effort'] = self._apply_options(rec, result)
         self.save()
@@ -748,12 +856,18 @@ class OpencodeAdapter:
             rec['proc'].close()
             rec['proc'] = None
         proc = self._spawn(rec)
+        if rec.get('acp_id') and not self.agent.is_opencode and not proc.capabilities.get('loadSession'):
+            # The agent cannot reopen a conversation: start over, and say so.
+            rec['acp_id'] = None
+            rec['first_prefix'] = rec.get('prefix') or ''
+            self.emit(rec['id'], 'session.activity',
+                      text=f'{self.agent.name} は会話の再開に対応していないため、新しい会話として続けます。')
         if rec.get('acp_id'):
             rec['loading'] = True
             try:
-                result = proc.request('session/load', {
+                result = proc.open_session('session/load', {
                     'sessionId': rec['acp_id'], 'cwd': rec['cwd'], 'mcpServers': [],
-                }, timeout=60)
+                }, 60, interactive=True)
             finally:
                 rec['loading'] = False
             # A loaded session comes back with OpenCode's default
@@ -761,7 +875,7 @@ class OpencodeAdapter:
             # runs with different settings than the host asked for.
             rec['applied_model'], rec['applied_effort'] = self._apply_options(rec, result)
         else:
-            result = proc.request('session/new', {'cwd': rec['cwd'], 'mcpServers': []}, timeout=60)
+            result = proc.open_session('session/new', {'cwd': rec['cwd'], 'mcpServers': []}, 60, interactive=True)
             rec['acp_id'] = result.get('sessionId')
             rec['applied_model'], rec['applied_effort'] = self._apply_options(rec, result)
         rec['ended'] = False
@@ -968,7 +1082,7 @@ class OpencodeAdapter:
             if turn.cancel_requested:
                 self._finish_turn(rec, turn, 'failed', error_kind='interrupted', detail='cancelled')
             elif not proc.alive():
-                self._finish_turn(rec, turn, 'failed', error_kind='crashed', detail=f'opencode exited: {e}')
+                self._finish_turn(rec, turn, 'failed', error_kind='crashed', detail=f'{self.agent.name} exited: {e}')
             else:
                 self._finish_turn(rec, turn, 'failed', error_kind=self._classify(str(e)), detail=str(e)[:300])
             return
@@ -1236,7 +1350,7 @@ def _models_from_new(result):
     session-wide `effort` option (category thought_level) carries
     the levels every model accepts ('default' = no explicit
     effort, reported as defaultEffort None)."""
-    options = {o.get('category'): o for o in (result.get('configOptions') or [])}
+    options = session_options(result)
     effort_opt = options.get('thought_level') or {}
     levels = [o.get('value') for o in (effort_opt.get('options') or [])
               if o.get('value') in EFFORT_LEVELS]
